@@ -52,12 +52,12 @@ def _openai_models() -> list[str]:
     return order
 
 
-def _openai_once(model: str, prompt: str, portrait: bool) -> bytes:
+def _openai_once(model: str, prompt: str, shape: str) -> bytes:
     body = {"model": model, "prompt": prompt, "n": 1}
     if model.startswith("dall-e"):
-        body.update(size="1024x1792" if portrait else "1024x1024", response_format="b64_json", quality="standard")
+        body.update(size={"portrait": "1024x1792", "landscape": "1792x1024"}.get(shape, "1024x1024"), response_format="b64_json", quality="standard")
     else:
-        body.update(size="1024x1536" if portrait else "1024x1024", quality=env("OPENAI_IMAGE_QUALITY", "medium"))
+        body.update(size={"portrait": "1024x1536", "landscape": "1536x1024"}.get(shape, "1024x1024"), quality=env("OPENAI_IMAGE_QUALITY", "medium"))
     r = httpx.post("https://api.openai.com/v1/images/generations",
                    headers={"Authorization": f"Bearer {env('OPENAI_API_KEY')}"}, json=body, timeout=180)
     data = r.json()
@@ -66,13 +66,13 @@ def _openai_once(model: str, prompt: str, portrait: bool) -> bytes:
     return base64.b64decode(data["data"][0]["b64_json"])
 
 
-def _openai(prompt: str, portrait: bool) -> bytes:
+def _openai(prompt: str, shape: str) -> bytes:
     """모델이 없거나 권한이 없으면 다음 모델로 넘어간다. 성공한 모델은 기억한다."""
     global _openai_model
     errors = []
     for model in _openai_models():
         try:
-            raw = _openai_once(model, prompt, portrait)
+            raw = _openai_once(model, prompt, shape)
             if _openai_model != model:
                 print(f"[images] OpenAI 이미지 모델: {model}", flush=True)
             _openai_model = model
@@ -90,14 +90,14 @@ def _openai(prompt: str, portrait: bool) -> bytes:
     raise RuntimeError("OpenAI 이미지 오류: " + " / ".join(errors[:3]) + hint)
 
 
-def _gemini(prompt: str, portrait: bool) -> bytes:
+def _gemini(prompt: str, shape: str) -> bytes:
     model = env("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
     r = httpx.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         headers={"x-goog-api-key": env("GEMINI_API_KEY") or ""},
         json={"contents": [{"parts": [{"text": prompt}]}],
               "generationConfig": {"responseModalities": ["IMAGE"],
-                                   "imageConfig": {"aspectRatio": "4:5" if portrait else "1:1"}}},
+                                   "imageConfig": {"aspectRatio": {"portrait": "4:5", "landscape": "3:2"}.get(shape, "1:1")}}},
         timeout=180,
     )
     data = r.json()
@@ -109,12 +109,12 @@ def _gemini(prompt: str, portrait: bool) -> bytes:
     raise RuntimeError("Gemini 가 이미지를 돌려주지 않았어요")
 
 
-def generate(prompt: str, out: Path, portrait: bool = False) -> Path:
+def generate(prompt: str, out: Path, shape: str = "square") -> Path:
     p = provider()
     if p == "openai":
-        raw = _openai(prompt, portrait)
+        raw = _openai(prompt, shape)
     elif p == "gemini":
-        raw = _gemini(prompt, portrait)
+        raw = _gemini(prompt, shape)
     else:
         raise RuntimeError("이미지 생성 키가 없어요")
     out.write_bytes(raw)
@@ -126,7 +126,8 @@ def for_script(channel: Channel, script: dict, out_dir: Path) -> list[str]:
     if provider() == "none":
         return []
     out_dir.mkdir(parents=True, exist_ok=True)
-    limit = int(env("IMAGE_MAX_PER_POST", "4"))
+    limit = int(channel.extra.get("image_max") or env("IMAGE_MAX_PER_POST", "4"))
+    characters = (channel.extra.get("characters") or "").strip()  # 매 그림에 같은 인물 설명을 넣어 캐릭터 일관성 유지
     warnings, made = [], 0
     for i, slide in enumerate(script["slides"], start=1):
         slide.pop("image_file", None)
@@ -136,9 +137,9 @@ def for_script(channel: Channel, script: dict, out_dir: Path) -> list[str]:
         if mode == "example":
             prompt = f"{desc}\n{NO_TEXT}"  # 슬라이드에 적힌 프롬프트의 실제 결과물
         else:
-            prompt = f"{desc}. {channel.image_style} {NO_TEXT}"
+            prompt = f"{desc}. {characters} {channel.image_style} {NO_TEXT}"
         try:
-            path = generate(prompt, out_dir / f"img{i:02d}.png", portrait=slide["type"] == "cover")
+            path = generate(prompt, out_dir / f"img{i:02d}.png", shape="portrait" if slide["type"] == "cover" else channel.extra.get("panel_shape", "square"))
             slide["image_file"] = str(path)
             made += 1
         except Exception as e:

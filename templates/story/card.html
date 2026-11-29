@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=block">
+<style>
+  /* 썰 종류(mood)별 포인트 색 */
+  :root { --pt:#FF8A3D; --pt2:#FFD84D; --ink:#221C18; --paper:#FFF7EA; --dot:rgba(34,28,24,.07); }
+  .mood-upbeat  { --pt:#FF8A3D; --pt2:#FFD84D; }   /* 유머썰 */
+  .mood-calm    { --pt:#F2668B; --pt2:#FFD3DF; }   /* 감동썰 */
+  .mood-serious { --pt:#6C8CFF; --pt2:#D6E0FF; }   /* 뭉클 */
+  .mood-tense   { --pt:#8B5CF6; --pt2:#E4D8FF; }   /* 반전썰 */
+
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { width:1080px; height:1350px; }
+  body { font-family:"Pretendard","Noto Sans CJK KR",sans-serif; color:var(--ink); word-break:keep-all; overflow-wrap:anywhere; }
+  .frame { position:relative; width:1080px; height:1350px; overflow:hidden; background:var(--paper);
+           background-image:radial-gradient(var(--dot) 2.2px, transparent 2.4px); background-size:26px 26px; }
+  .jua { font-family:"Jua","Pretendard",sans-serif; font-weight:400; }
+  .emoji { font-family:"Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji",sans-serif; }
+
+  .top { position:absolute; left:56px; right:56px; top:44px; display:flex; justify-content:space-between; align-items:center; font-size:28px; font-weight:700; }
+  .tag { padding:10px 24px; border-radius:999px; background:var(--ink); color:#fff; font-size:27px; }
+  .foot { position:absolute; left:56px; right:56px; bottom:44px; display:flex; justify-content:space-between; align-items:center; font-size:27px; font-weight:600; color:rgba(34,28,24,.55); }
+  .next { color:var(--ink); background:var(--pt2); border:3px solid var(--ink); padding:6px 20px; border-radius:999px; font-weight:800; }
+
+  /* ---------- 표지 ---------- */
+  .cover { background:var(--ink); }
+  .cover .bg { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .cover .shade { position:absolute; inset:0; background:linear-gradient(180deg,rgba(0,0,0,.35) 0%,rgba(0,0,0,0) 20%,rgba(0,0,0,0) 45%,rgba(0,0,0,.7) 72%,rgba(0,0,0,.88) 100%); }
+  .cover .nobg { position:absolute; inset:0; background:linear-gradient(160deg,var(--pt2),var(--pt)); }
+  .cover .nobg .big { position:absolute; top:220px; left:0; right:0; text-align:center; font-size:340px; }
+  .cover .top { color:#fff; }
+  .cover .tag { background:#fff; color:var(--ink); }
+  .cover .main { position:absolute; left:64px; right:64px; bottom:150px; }
+  .sticker { display:inline-block; transform:rotate(-3deg); background:var(--pt2); color:var(--ink); border:4px solid var(--ink);
+             box-shadow:6px 6px 0 var(--ink); padding:10px 26px; border-radius:18px; font-size:40px; margin-bottom:34px; }
+  .cover h1 { font-size:104px; line-height:1.16; color:#fff; letter-spacing:-1px;
+              text-shadow:0 5px 0 var(--ink), 0 10px 30px rgba(0,0,0,.5); }
+  .cover h1 em { font-style:normal; color:var(--pt2); }
+  .cover p { margin-top:28px; font-size:40px; color:rgba(255,255,255,.9); font-weight:600; }
+  .cover .foot { color:rgba(255,255,255,.75); }
+
+  /* ---------- 장면 ---------- */
+  .panel { position:absolute; left:56px; right:56px; top:120px; height:600px; border:6px solid var(--ink); border-radius:30px;
+           overflow:hidden; box-shadow:12px 12px 0 var(--ink); background:linear-gradient(150deg,var(--pt2),#fff); }
+  .panel img { width:100%; height:100%; object-fit:cover; display:block; }
+  .panel .big { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:230px; }
+  .scene { position:absolute; left:84px; top:96px; z-index:2; transform:rotate(-2deg); background:var(--pt); color:#fff;
+           border:4px solid var(--ink); box-shadow:5px 5px 0 var(--ink); padding:8px 24px; border-radius:16px; font-size:40px; }
+  .story { position:absolute; left:64px; right:64px; top:772px; bottom:110px; display:flex; flex-direction:column; justify-content:center; gap:18px; }
+  .narr { font-size:42px; line-height:1.55; font-weight:600; }
+  .bubble { position:relative; max-width:86%; padding:20px 30px 22px; border:4px solid var(--ink); border-radius:34px;
+            font-size:40px; line-height:1.45; font-weight:700; background:#fff; box-shadow:5px 5px 0 var(--ink); }
+  .bubble b { display:block; font-size:24px; font-weight:800; color:rgba(34,28,24,.55); margin-bottom:2px; }
+  .bubble.dad { align-self:flex-start; border-bottom-left-radius:8px; }
+  .bubble.kid { align-self:flex-end; background:var(--pt2); border-bottom-right-radius:8px; }
+  .content .top { top:40px; }
+
+  /* ---------- 마무리 ---------- */
+  .outro { background:var(--pt2); background-image:radial-gradient(rgba(34,28,24,.09) 2.2px, transparent 2.4px); background-size:26px 26px; }
+  .outro .main { position:absolute; left:72px; right:72px; top:300px; }
+  .outro .icon { font-size:150px; margin-bottom:40px; }
+  .outro h2 { font-size:86px; line-height:1.25; }
+  .outro p { margin-top:40px; font-size:44px; line-height:1.55; font-weight:700; }
+  .chips { margin-top:60px; display:flex; gap:22px; }
+  .chips span { background:#fff; border:4px solid var(--ink); box-shadow:5px 5px 0 var(--ink); padding:14px 30px; border-radius:999px; font-size:34px; font-weight:800; }
+</style>
+</head>
+<body class="mood-{{ mood }}">
+{% set s = slide %}
+{% set art = s.image_file | data_uri %}
+{% set kind = {"upbeat": "유머썰", "calm": "감동썰", "serious": "뭉클썰", "tense": "반전썰"}.get(mood, "썰") %}
+{% if s.type == "cover" %}
+<div class="frame cover">
+  {% if art %}<img class="bg" src="{{ art }}"><div class="shade"></div>
+  {% else %}<div class="nobg"><div class="big emoji">{{ emoji or "👨‍👧" }}</div></div><div class="shade"></div>{% endif %}
+  <div class="top"><span class="tag">{{ channel_name }}</span><span>{{ handle }}</span></div>
+  <div class="main">
+    <div class="sticker jua">{{ kind }}</div>
+    <h1 class="jua">{{ s.title | highlight }}</h1>
+    {% if s.body %}<p>{{ s.body }}</p>{% endif %}
+  </div>
+  <div class="foot"><span>{{ cover_label }}</span><span class="next">넘겨서 보기 →</span></div>
+</div>
+{% elif s.type == "outro" %}
+<div class="frame outro">
+  <div class="top"><span class="tag">{{ channel_name }}</span><span>{{ handle }}</span></div>
+  <div class="main">
+    <div class="icon emoji">💬</div>
+    <h2 class="jua">{{ s.title }}</h2>
+    {% if s.body %}<p>{{ s.body }}</p>{% endif %}
+    <div class="chips"><span>저장</span><span>공유</span><span>팔로우</span></div>
+  </div>
+  <div class="foot"><span>매일 아빠와 딸 이야기</span><span>{{ handle }}</span></div>
+</div>
+{% else %}
+<div class="frame content">
+  <div class="top"><span class="tag">{{ channel_name }} · {{ kind }}</span><span>{{ index }} / {{ total }}</span></div>
+  <div class="panel">{% if art %}<img src="{{ art }}">{% else %}<div class="big emoji">{{ emoji or "👨‍👧" }}</div>{% endif %}</div>
+  <div class="scene jua">#{{ content_no }} {{ s.title }}</div>
+  <div class="story">
+    {% for raw in (s.body or "").split("\n") if raw.strip() %}
+      {% set line = raw.strip() %}
+      {% if line.startswith("아빠:") %}<div class="bubble dad"><b>아빠</b>{{ line[3:].strip() }}</div>
+      {% elif line.startswith("딸:") %}<div class="bubble kid"><b>딸</b>{{ line[2:].strip() }}</div>
+      {% else %}<div class="narr">{{ line }}</div>{% endif %}
+    {% endfor %}
+  </div>
+  <div class="foot"><span>{{ handle }}</span>{% if index < total - 1 %}<span class="next">다음 →</span>{% endif %}</div>
+</div>
+{% endif %}
+</body>
+</html>

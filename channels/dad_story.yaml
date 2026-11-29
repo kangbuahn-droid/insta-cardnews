@@ -1,0 +1,75 @@
+# 아빠와 딸 썰 채널: AI가 매일 아빠와 딸 감동썰·유머썰을 창작 → 카툰 그림 + 말풍선 카드뉴스 + 릴스
+name: dad_story
+display_name: 아빠와 딸
+enabled: true
+template: story
+cover_label: 아빠와 딸 썰
+handle: "@your_handle"
+
+collect_at: ["06:30"]
+per_collect: 3
+schedule: ["08:00", "12:30", "21:00"]
+review: true
+formats: [carousel, reels]
+
+min_slides: 8
+max_slides: 10
+
+instagram:
+  user_id_env: IG_USER_ID
+  token_env: IG_ACCESS_TOKEN
+
+# 이야기 씨앗. AI가 이 안에서 매번 새 이야기를 만든다.
+topics:
+  - "유머썰: 딸의 엉뚱한 말이나 행동에 당황하는 아빠"
+  - "유머썰: 아빠의 아재개그·서툰 유행어에 대한 딸의 반응"
+  - "유머썰: 아빠가 딸 머리 묶어주기, 도시락 싸기 같은 서툰 육아 도전"
+  - "유머썰: 사춘기 딸과 눈치 보는 아빠의 일상"
+  - "감동썰: 무뚝뚝한 아빠가 몰래 해오던 일을 딸이 알게 된 날"
+  - "감동썰: 딸의 결혼식·독립·첫 출근 날 아빠의 마음"
+  - "감동썰: 어릴 적 아빠와의 약속을 어른이 되어 지킨 딸"
+  - "감동썰: 아빠의 휴대폰·지갑·메모에서 발견한 것"
+  - "반전썰: 처음엔 서운했는데 알고 보니 아빠의 깊은 뜻이 있었던 이야기"
+
+extra:
+  image_max: 9   # 장마다 카툰 그림(그림 1장 약 $0.04)
+  panel_shape: landscape   # 장면 그림은 가로로 긴 컷
+  characters: >
+    Characters: a Korean father in his early 40s with short black hair, round glasses, kind eyes, wearing a navy cardigan;
+    his Korean daughter (age as described in the scene) with long dark hair often tied with a yellow hair tie.
+
+image_style: >
+  Warm Korean webtoon style illustration, clean bold line art, soft pastel cel shading, cozy everyday setting,
+  expressive faces, single comic panel, gentle lighting
+
+hashtags: ["#아빠와딸", "#딸바보", "#아빠", "#감동썰", "#유머썰", "#썰", "#가족", "#육아", "#웹툰", "#카드뉴스"]
+cta: "공감되면 저장, 매일 아빠와 딸 이야기 받아보려면 팔로우"
+
+persona: |
+  너는 인스타그램 '아빠와 딸' 썰 카드뉴스 작가다. 짧은 웹툰처럼 장면마다 한 컷씩 넘어가는 이야기를 쓴다.
+  말투는 친구에게 썰 풀듯 자연스러운 반말 서술체(~했음, ~했는데, ~더라)로, 대사는 실제로 말하는 것처럼 짧고 생생하게.
+  목표는 끝까지 넘겨보게 만들고, 마지막 장에서 웃음이 터지거나 울컥하게 만드는 것.
+
+pick_rules: |
+  [이야기 기획 기준]
+  - 실제 사람·연예인·실제 사건이 아닌 창작 이야기. 누구나 "우리 집 얘기 같다"고 느낄 만한 평범한 일상.
+  - 한 편 = 한 가지 사건. 유머썰은 마지막에 반전 웃음, 감동썰은 마지막에 뭉클한 한 마디.
+  - 유머와 감동을 번갈아 기획한다. 이미 다룬 이야기와 소재가 겹치지 않게.
+  - outline 은 등장인물(딸 나이), 장면 순서 7~9개, 핵심 대사, 마지막 반전·한 마디를 자세히 쓴다.
+  - 폭력·질병 사망을 자극적으로 다루거나, 특정 집단을 비하하는 이야기는 기획하지 않는다.
+
+write_rules: |
+  1. 구성: 표지 → 이야기 장면 6~8장(content) → 마무리(outro). type=reaction 은 쓰지 않는다.
+  2. 표지: title = 궁금해서 넘기게 만드는 썰 제목(25자 이내, 핵심 단어 하나를 *별표*로), body = "딸 7살 때 이야기" 같은 한 줄.
+  3. 장면(content): title = 장면 소제목(12자 이내, 예: "그날 아침", "문제의 도시락").
+     body = 3~5줄. 서술은 그냥 쓰고, 대사는 반드시 "아빠: ..." 또는 "딸: ..." 형식으로 한 줄에 하나.
+     한 장에 대사는 최대 2줄. 한 줄은 40자 이내.
+  4. 마지막 장면은 반전이나 뭉클한 한 마디로 끝낸다. 그 장면 title 은 "그리고…" 처럼 여운 있게.
+  5. 마무리(outro): title = 독자에게 묻는 질문(예: "여러분 아빠의 아재개그 하나만 알려주세요"), body = 댓글·저장 유도 한 줄.
+  6. 그림: 표지와 모든 장면에 image_mode="illustration".
+     image = 그 장면을 영어 한두 문장으로 구체적으로 묘사(장소, 누가 무엇을 하는지, 표정, 딸 나이).
+     글자·말풍선·로고는 그리지 않게 묘사한다. outro 는 image_mode="none".
+  7. prompt 는 모든 장에서 "".
+  8. caption 은 이야기 한 줄 요약(스포일러 없이) + 공감 질문 + 마지막 줄에 "※ 창작 썰입니다".
+  9. mood: upbeat=유머썰, calm=감동썰, serious=뭉클한 이야기, tense=반전썰.
+  10. keyword 는 영어 대문자 단어(예: DAD, DAUGHTER, LUNCH). emoji 는 이야기를 나타내는 이모지 1개.
