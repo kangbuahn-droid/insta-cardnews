@@ -318,6 +318,10 @@ def _handle_message(msg: dict) -> None:
         else:
             telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
         return
+    if text.startswith("/igcheck"):
+        for ch in CHANNELS.values():
+            telegram.send_text(instagram.diagnose(ch))
+        return
     if text.startswith("/whereami"):
         from . import whereami
         telegram.send_text(whereami.report())

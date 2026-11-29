@@ -158,3 +158,25 @@ def refresh_token_if_needed(channel: Channel) -> None:
         print(f"[instagram] {channel.name} 토큰 갱신 완료")
     else:
         print(f"[instagram] 토큰 갱신 실패: {data}")
+
+
+def diagnose(channel: Channel) -> str:
+    """/igcheck: 인스타 API 가 왜 막혔는지 자세한 오류를 보여준다."""
+    token, user_id = _token(channel), channel.ig_user_id
+    lines = [f"🔍 인스타 연결 점검 (IG_USER_ID {user_id}, 토큰 앞부분 {token[:4]}…, 길이 {len(token)})"]
+    for host in HOSTS:
+        for path in (user_id, "me"):
+            try:
+                r = httpx.get(f"https://{host}/{VERSION}/{path}",
+                              params={"fields": "id,username", "access_token": token}, timeout=20)
+                data = r.json()
+            except Exception as e:
+                lines.append(f"- {host}/{path}: 연결 실패 {e}")
+                continue
+            if "error" in data:
+                e = data["error"]
+                lines.append(f"- {host}/{path}: ❌ code {e.get('code')} / subcode {e.get('error_subcode')} / "
+                             f"{e.get('type')}: {e.get('message')}")
+            else:
+                lines.append(f"- {host}/{path}: ✅ @{data.get('username')} ({data.get('id')})")
+    return "\n".join(lines)
