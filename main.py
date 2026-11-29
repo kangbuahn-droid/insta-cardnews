@@ -16,6 +16,9 @@ import traceback
 from pathlib import Path
 
 
+WARNINGS: list[str] = []
+
+
 def preflight() -> list[str]:
     """Check settings before starting. Messages are in English because the
     Lightsail browser terminal cannot show Korean characters."""
@@ -53,8 +56,9 @@ def preflight() -> list[str]:
             if host:
                 print(f"[run] Instagram OK via {host}", flush=True)
             else:
-                problems.append(f"Instagram rejected IG_ACCESS_TOKEN / IG_USER_ID: {err[:100]}. "
-                                "Generate a new token and copy it with the Copy button")
+                # 인스타 문제는 봇을 멈추지 않는다(카드 만들기·텔레그램은 계속). 시작 후 텔레그램으로 알린다.
+                print(f"[warn] Instagram rejected IG_ACCESS_TOKEN / IG_USER_ID: {err[:100]}", flush=True)
+                WARNINGS.append(f"인스타 연결 문제: {err[:150]}\n게시는 실패하지만 카드 만들기와 명령은 계속 돼요.")
     oa = os.getenv("OPENAI_API_KEY", "").strip()
     if not oa and not os.getenv("GEMINI_API_KEY", "").strip():
         print("[warn] OPENAI_API_KEY is empty - cards will be made without AI pictures", flush=True)
@@ -83,6 +87,11 @@ def cmd_run() -> None:
         print("=" * 60, flush=True)
         time.sleep(600)
     print("[run] settings OK", flush=True)
+    try:
+        from app import telegram
+        telegram.send_text("✅ 봇이 시작됐어요" + ("".join("\n\n⚠️ " + w for w in WARNINGS)))
+    except Exception as e:
+        print(f"[warn] telegram start message failed: {e}", flush=True)
 
     print(f"[run] channels: {', '.join(pipeline.CHANNELS)}", flush=True)
     last_tick = 0.0
@@ -95,8 +104,7 @@ def cmd_run() -> None:
         if time.time() - last_tick >= 60:
             last_tick = time.time()
             try:
-                pipeline.collect_due()
-                pipeline.prepare_new()
+                pipeline.scheduled_work()
                 pipeline.publish_due()
                 pipeline.performance_due()
                 for ch in pipeline.CHANNELS.values():

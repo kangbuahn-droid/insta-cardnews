@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,6 +14,25 @@ from . import collector, db, images as imagegen, ingest, instagram, performance,
 from .config import TZ, Channel, load_channels
 
 CHANNELS: dict[str, Channel] = load_channels()
+_work_lock = threading.Lock()  # 오래 걸리는 작업(/collect, /tip)은 한 번에 하나씩, 뒤에서 돌린다
+
+
+def _background(name: str, fn) -> bool:
+    """fn 을 뒤에서 실행. 이미 다른 작업 중이면 False."""
+    if not _work_lock.acquire(blocking=False):
+        return False
+
+    def run():
+        try:
+            fn()
+        except Exception as e:
+            traceback.print_exc()
+            _notify(f"{name} 중 오류: {e}")
+        finally:
+            _work_lock.release()
+
+    threading.Thread(target=run, daemon=True).start()
+    return True
 
 
 def _notify(text: str) -> None:
@@ -119,6 +139,17 @@ def collect_due(now: datetime | None = None) -> None:
     for channel in CHANNELS.values():
         if (channel.sources or channel.topics) and collector.due(channel, now):
             run_collect(channel)
+
+
+def scheduled_work() -> None:
+    """메인 루프에서 1분마다: 수집 시간이 됐으면 수집하고 새 글 카드 만들기. /collect 작업 중이면 건너뜀."""
+    if not _work_lock.acquire(blocking=False):
+        return
+    try:
+        collect_due()
+        prepare_new()
+    finally:
+        _work_lock.release()
 
 
 def prepare_new() -> None:
@@ -261,9 +292,13 @@ def _handle_message(msg: dict) -> None:
         if not name:
             telegram.send_text("자동 수집 소스가 있는 채널이 없어요.")
             return
-        telegram.send_text(f"[{CHANNELS[name].display_name}] 새 콘텐츠 준비 시작")
-        run_collect(CHANNELS[name])
-        prepare_new()
+        def job():
+            run_collect(CHANNELS[name])
+            prepare_new()
+        if _background("콘텐츠 만들기", job):
+            telegram.send_text(f"[{CHANNELS[name].display_name}] 새 콘텐츠 준비 시작 (3~10분 걸려요. 그동안 다른 명령도 돼요)")
+        else:
+            telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
         return
     if text.startswith("/tip"):
         idea = text[4:].strip()
@@ -271,12 +306,17 @@ def _handle_message(msg: dict) -> None:
         if not name or len(idea) < 4:
             telegram.send_text("사용법: /tip 만들고 싶은 주제 (예: /tip 미드저니로 제품 사진 찍는 프롬프트)")
             return
-        ids, _ = planner.plan(CHANNELS[name], 1, idea=idea)
-        if ids:
-            telegram.send_text(f"#{ids[0]} 주제 접수했어요. 카드 만드는 중…")
-            prepare(ids[0])
+        def job():
+            ids, _ = planner.plan(CHANNELS[name], 1, idea=idea)
+            if ids:
+                telegram.send_text(f"#{ids[0]} 주제 접수했어요. 카드 만드는 중…")
+                prepare(ids[0])
+            else:
+                telegram.send_text("이미 같은 제목의 글이 있어서 만들지 않았어요. 조금 다르게 적어 주세요.")
+        if _background("주제 카드 만들기", job):
+            telegram.send_text("주제를 기획하고 있어요…")
         else:
-            telegram.send_text("이미 같은 제목의 글이 있어서 만들지 않았어요. 조금 다르게 적어 주세요.")
+            telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
         return
     if text.startswith("/whereami"):
         from . import whereami
