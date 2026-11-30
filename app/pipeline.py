@@ -99,7 +99,7 @@ def prepare(post_id: int, feedback: str | None = None) -> None:
                 clips = None
                 if channel.extra.get("voice") and voice.available():  # 목소리 입히기(기본 꺼짐)
                     try:
-                        clips = voice.slide_audio(script, voice.cast(script))
+                        clips, _ = voice.make_clips(script)
                     except Exception as e:
                         _notify(f"#{post_id} 목소리 만들기 실패(음악만 넣음): {e}")
                 video, music = reels.make_video(channel, frames, mood, images[0].parent / "reels.mp4", voice_clips=clips)
@@ -257,25 +257,23 @@ def voice_sample(post_id: int) -> None:
         telegram.send_text(f"#{post_id} 글을 찾지 못했어요.")
         return
     if not voice.available():
-        telegram.send_text("목소리를 만들려면 서버 .env 에 OPENAI_API_KEY 가 있어야 해요.")
+        telegram.send_text("목소리를 만들려면 서버 .env 에 TYPECAST_API_KEY(또는 OPENAI_API_KEY)가 있어야 해요.")
         return
     channel = CHANNELS.get(row["channel"])
     script = json.loads(row["script"])
 
     def job():
-        table = voice.cast(script)
-        clips = voice.slide_audio(script, table)
-        _notify(f"#{post_id} 목소리 완성 🎙 이제 영상을 만들고 있어요(서버 성능에 따라 3~8분)")
+        clips, cast_note = voice.make_clips(script)
+        _notify(f"#{post_id} 목소리 완성 🎙 이제 영상을 만들고 있어요(1~3분)")
         frames = renderer.render(channel, script, post_id, reel=True) if renderer.supports_reel(channel) \
             else [Path(p) for p in json.loads(row["images"])]
         out = renderer.out_dir(channel, post_id) / "reels-voice.mp4"
         reels.make_video(channel, frames, script.get("mood", "calm"), out, voice_clips=clips)
-        cast_note = "\n".join(f"· {who}: {v} ({how[:40]})" for who, (v, how) in table.items())
         telegram.call("sendVideo", files={"video": (out.name, out.read_bytes(), "video/mp4")}, http_timeout=180,
                       chat_id=telegram.chat_id(), supports_streaming="true",
                       caption=f"#{post_id} 목소리 샘플 (게시되지 않아요)\n{cast_note}"[:1000])
     if _background("목소리 샘플", job):
-        telegram.send_text(f"#{post_id} 목소리 입힌 릴스 샘플 만드는 중… 목소리 1~2분 + 영상 3~8분 걸려요")
+        telegram.send_text(f"#{post_id} 목소리 입힌 릴스 샘플 만드는 중… 2~5분 걸려요")
     else:
         telegram.send_text("다른 작업 중이에요. 잠시 뒤 다시 보내 주세요.")
 
