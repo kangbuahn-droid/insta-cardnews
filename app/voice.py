@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import wave
 from pathlib import Path
 
@@ -60,11 +61,23 @@ def _slide_lines(slide: dict) -> list[tuple[str, str]]:
     """(말한 사람, 문장) 목록. 서술은 '나'. 기본은 대사만 읽어 영상을 짧게 유지."""
     everything = (env("VOICE_LINES") or "dialogue").lower() == "all"
     if slide["type"] == "cover":
-        return [(NARRATOR, slide["title"].replace("*", ""))]
+        return [(NARRATOR, _spoken(slide["title"]))]
     if slide["type"] == "outro":
         return [(NARRATOR, slide["title"])] if everything else []
-    return [(ln["who"] or NARRATOR, ln["text"]) for ln in _story_lines(slide.get("body", ""))
-            if everything or ln["who"]]
+    out = []
+    for ln in _story_lines(slide.get("body", "")):
+        if not (everything or ln["who"]):
+            continue
+        text = _spoken(ln["text"])
+        if text:
+            out.append((ln["who"] or NARRATOR, text))
+    return out
+
+
+def _spoken(text: str) -> str:
+    """소리 내어 읽을 부분만: (입모양으로) 같은 괄호 속 지문과 *강조표시* 기호는 읽지 않는다."""
+    text = re.sub(r"\([^)]*\)|\[[^\]]*\]|（[^）]*）", " ", text).replace("*", "")
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def cast(script: dict) -> dict[str, tuple[str, str]]:
