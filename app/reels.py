@@ -23,7 +23,7 @@ W, H, FPS = 1080, 1920, 30
 COVER_SEC, SLIDE_SEC, FADE = 3.5, 3.0, 0.4
 
 
-def pick_music(mood: str, work_dir: Path | None = None) -> Path | None:
+def pick_music(mood: str, work_dir: Path | None = None, seconds: float = 40) -> Path | None:
     def tracks(folder: Path) -> list[Path]:
         return [p for p in folder.rglob("*") if p.suffix.lower() in AUDIO_EXT] if folder.exists() else []
 
@@ -35,15 +35,19 @@ def pick_music(mood: str, work_dir: Path | None = None) -> Path | None:
     if source == "folder" or work_dir is None:
         return random.choice(tracks(MUSIC_DIR) or [None])
     # 분위기에 맞는 곡을 새로 작곡(게시물마다 다른 곡)
-    return music_gen.generate(mood, work_dir / f"music-{mood}.wav", seconds=40, seed=random.randrange(1 << 30))
+    return music_gen.generate(mood, work_dir / f"music-{mood}.wav", seconds=seconds, seed=random.randrange(1 << 30))
 
 
 def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: str | None = None) -> tuple[Path, Path | None]:
     """(영상 경로, 사용한 음악 경로) 반환."""
     bg = bg or channel.extra.get("reels_bg", "0x0E1426")
-    durations = [COVER_SEC] + [SLIDE_SEC] * (len(images) - 1)
+    # 채널별 장당 시간(글이 많은 썰 채널은 길게), 분위기→음악 스타일 바꾸기
+    cover_sec = float(channel.extra.get("cover_sec", COVER_SEC))
+    slide_sec = float(channel.extra.get("slide_sec", SLIDE_SEC))
+    durations = [cover_sec] + [slide_sec] * (len(images) - 1)
+    mood = (channel.extra.get("music_moods") or {}).get(mood, mood)
     total = sum(durations) - FADE * (len(images) - 1)
-    music = pick_music(mood, out.parent)
+    music = pick_music(mood, out.parent, seconds=total + 2)
 
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
     for img, d in zip(images, durations):

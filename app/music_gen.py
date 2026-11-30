@@ -107,8 +107,107 @@ def _reverb(x: np.ndarray, rng, seconds: float = 1.6, mix: float = 0.25) -> np.n
     return x * (1 - mix) + wet * mix
 
 
+def _piano(freq: float, n: int, rng) -> np.ndarray:
+    """부드러운 피아노 느낌: 배음마다 빨리 사라지는 감쇠 + 망치 소리 살짝."""
+    t = np.arange(n) / SR
+    out = np.zeros(n)
+    for k, amp in enumerate([1, 0.45, 0.22, 0.12, 0.06], start=1):
+        f = freq * k * (1 + 0.0004 * k * k)  # 피아노 특유의 살짝 어긋난 배음
+        out += amp * np.sin(2 * np.pi * f * t) * np.exp(-t * (1.1 + 0.9 * k))
+    hammer = rng.standard_normal(min(n, int(0.01 * SR))) * 0.04
+    out[: len(hammer)] += hammer
+    att = min(n, int(0.004 * SR))
+    out[:att] *= np.linspace(0, 1, att)
+    return out
+
+
+def _strings(freq: float, n: int, swell: float) -> np.ndarray:
+    """현악 패드: 여러 줄을 살짝 어긋나게 겹치고 천천히 차오르게."""
+    t = np.arange(n) / SR
+    out = np.zeros(n)
+    for det in (-0.006, -0.002, 0.003, 0.007):
+        vib = 1 + 0.003 * np.sin(2 * np.pi * 5.2 * t + det * 900)
+        ph = 2 * np.pi * np.cumsum(freq * (1 + det) * vib) / SR
+        out += np.sin(ph) + 0.35 * np.sin(2 * ph) + 0.15 * np.sin(3 * ph)
+    env = np.minimum(1, t / swell)
+    rel = min(n, int(1.2 * SR))
+    env[-rel:] *= np.linspace(1, 0, rel)
+    return out * env / 4
+
+
+EMO_PROGS = [  # 슬프고 따뜻한 발라드 진행 (근음 반음, 화음)
+    [(9, MIN), (5, MAJ), (0, MAJ), (7, MAJ)],          # vi - IV - I - V
+    [(0, MAJ), (7, MAJ), (9, MIN), (4, MIN), (5, MAJ), (0, MAJ), (5, MAJ), (7, MAJ)],  # 캐논 느낌
+    [(5, MAJ7), (7, MAJ), (4, MIN7), (9, MIN)],       # IV - V - iii - vi
+]
+
+
+def compose_emotional(seconds: float = 40, seed: int | None = None) -> np.ndarray:
+    """눈물 나는 피아노 + 현악 발라드. 피아노로 조용히 시작 → 현악이 차오르고 → 멜로디."""
+    rng = np.random.default_rng(seed)
+    pick = random.Random(seed)
+    bpm = pick.randint(62, 72)
+    root = 48 + NOTE[pick.choice(["C", "D", "E", "F", "G", "A#"])]
+    prog = pick.choice(EMO_PROGS)
+    beat = 60 / bpm
+    bar = 4 * beat
+    n = int(seconds * SR)
+    L, R = np.zeros(n), np.zeros(n)
+    bars = int(seconds / bar) + 1
+    scale = [0, 2, 4, 5, 7, 9, 11]
+    mel_prev = root + 24 + 4
+
+    for b in range(bars):
+        start = int(b * bar * SR)
+        deg, chord = prog[b % len(prog)]
+        notes = [root + deg + iv for iv in chord]
+        # 피아노 아르페지오(8분음표): 저음 근음 → 화음 위로 올라갔다 내려옴
+        arp = [notes[0] - 12, notes[0], notes[1], notes[2], notes[1] + 12, notes[2], notes[1], notes[0]]
+        for i, m in enumerate(arp):
+            ln = int(beat * 2.5 * SR)
+            vel = 0.13 if i else 0.17
+            sig = _piano(_freq(m), ln, rng)
+            t0 = start + int(i * beat / 2 * SR)
+            _add(L, t0, sig, vel * (1.1 if m < root + 12 else 0.9))
+            _add(R, t0 + int(0.006 * SR), sig, vel * (0.9 if m < root + 12 else 1.1))
+        # 현악: 3마디째부터 들어와 점점 커짐
+        if b >= 2:
+            grow = min(1.0, (b - 1) / 4)
+            span = int(bar * SR) + int(0.8 * SR)
+            for i, m in enumerate(notes):
+                sig = _strings(_freq(m + 12), span, swell=bar * 0.6)
+                pan = 0.3 + 0.4 * i / max(1, len(notes) - 1)
+                _add(L, start, sig, 0.07 * grow * (1 - pan) * 2)
+                _add(R, start, sig, 0.07 * grow * pan * 2)
+            cello = _strings(_freq(notes[0] - 12), span, swell=bar * 0.5)
+            _add(L, start, cello, 0.09 * grow); _add(R, start, cello, 0.09 * grow)
+        # 멜로디: 5마디째부터, 2분음표 위주로 화음음에 가깝게 천천히
+        if b >= 4:
+            for half in range(2):
+                targets = [notes[pick.randrange(len(notes))] + 24]
+                cands = [root + 24 + o + 12 * k for k in (0, 1) for o in scale]
+                cands = [c for c in cands if abs(c - mel_prev) <= 4] or cands
+                m = min(cands, key=lambda c: abs(c - targets[0]) + 0.5 * abs(c - mel_prev))
+                mel_prev = m
+                ln = int(beat * 2.4 * SR)
+                sig = _piano(_freq(m), ln, rng) + 0.4 * _piano(_freq(m + 12), ln, rng)
+                t0 = start + int(half * beat * 2 * SR)
+                _add(L, t0, sig, 0.15); _add(R, t0, sig, 0.15)
+
+    mix = np.stack([L, R], axis=1)
+    mix[:, 0] = _reverb(mix[:, 0], rng, seconds=3.2, mix=0.38)
+    mix[:, 1] = _reverb(mix[:, 1], rng, seconds=3.2, mix=0.38)
+    fade_in, fade_out = int(1.0 * SR), int(3.0 * SR)
+    mix[:fade_in] *= np.linspace(0, 1, fade_in)[:, None]
+    mix[-fade_out:] *= np.linspace(1, 0, fade_out)[:, None]
+    peak = np.max(np.abs(mix)) + 1e-9
+    return np.tanh(mix / peak * 1.1) / np.tanh(1.1) * 0.85
+
+
 def compose(mood: str, seconds: float = 40, seed: int | None = None) -> np.ndarray:
     """스테레오 float 배열(n, 2)을 돌려준다."""
+    if mood == "emotional":
+        return compose_emotional(seconds, seed)
     rng = np.random.default_rng(seed)
     pick = random.Random(seed)
     style = STYLES.get(mood, STYLES["calm"])

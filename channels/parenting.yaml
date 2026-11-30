@@ -35,6 +35,13 @@ topics:
 extra:
   image_max: 10   # 모든 카드에 카툰 그림(그림 1장 약 $0.04)
   panel_shape: landscape   # 장면 그림은 가로로 긴 컷
+  cover_sec: 4             # 릴스: 표지 4초
+  slide_sec: 5             # 릴스: 장면마다 5초(읽을 시간)
+  music_moods:             # 릴스 음악: 감동·뭉클·반전은 피아노+현악 감동 발라드, 유머는 밝은 곡
+    calm: emotional
+    serious: emotional
+    tense: emotional
+    upbeat: upbeat
   # 등장인물 생김새는 이야기마다 AI가 정해 모든 그림에 똑같이 넣는다(script 의 characters)
 
 image_style: >
