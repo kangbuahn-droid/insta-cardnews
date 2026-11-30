@@ -127,7 +127,7 @@ def for_script(channel: Channel, script: dict, out_dir: Path) -> list[str]:
         return []
     out_dir.mkdir(parents=True, exist_ok=True)
     limit = int(channel.extra.get("image_max") or env("IMAGE_MAX_PER_POST", "4"))
-    characters = (channel.extra.get("characters") or "").strip()  # 매 그림에 같은 인물 설명을 넣어 캐릭터 일관성 유지
+    characters = (script.get("characters") or channel.extra.get("characters") or "").strip()  # 매 그림에 같은 인물 설명을 넣어 캐릭터 일관성 유지
     warnings, made = [], 0
     for i, slide in enumerate(script["slides"], start=1):
         slide.pop("image_file", None)

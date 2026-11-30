@@ -61,6 +61,13 @@
   /* ---------- 마무리 ---------- */
   .outro { background:var(--pt2); background-image:radial-gradient(rgba(34,28,24,.09) 2.2px, transparent 2.4px); background-size:26px 26px; }
   .outro .main { position:absolute; left:72px; right:72px; top:300px; }
+  .opanel { position:absolute; left:120px; right:120px; top:120px; height:500px; border:6px solid var(--ink); border-radius:30px;
+            overflow:hidden; box-shadow:12px 12px 0 var(--ink); background:#fff; }
+  .opanel img { width:100%; height:100%; object-fit:cover; display:block; }
+  .outro .main.withart { top:690px; }
+  .outro .main.withart h2 { font-size:72px; }
+  .outro .main.withart p { margin-top:26px; font-size:38px; }
+  .outro .main.withart .chips { margin-top:36px; }
   .outro .icon { font-size:150px; margin-bottom:40px; }
   .outro h2 { font-size:86px; line-height:1.25; }
   .outro p { margin-top:40px; font-size:44px; line-height:1.55; font-weight:700; }
@@ -87,13 +94,14 @@
 {% elif s.type == "outro" %}
 <div class="frame outro">
   <div class="top"><span class="tag">{{ channel_name }}</span><span>{{ handle }}</span></div>
-  <div class="main">
-    <div class="icon emoji">💬</div>
+  {% if art %}<div class="opanel"><img src="{{ art }}"></div>{% endif %}
+  <div class="main{% if art %} withart{% endif %}">
+    {% if not art %}<div class="icon emoji">💬</div>{% endif %}
     <h2 class="jua">{{ s.title }}</h2>
     {% if s.body %}<p>{{ s.body }}</p>{% endif %}
     <div class="chips"><span>저장</span><span>공유</span><span>팔로우</span></div>
   </div>
-  <div class="foot"><span>매일 아빠와 딸 이야기</span><span>{{ handle }}</span></div>
+  <div class="foot"><span>매일 육아 공감썰</span><span>{{ handle }}</span></div>
 </div>
 {% else %}
 <div class="frame content">
@@ -101,11 +109,9 @@
   <div class="panel">{% if art %}<img src="{{ art }}">{% else %}<div class="big emoji">{{ emoji or "👨‍👧" }}</div>{% endif %}</div>
   <div class="scene jua">#{{ content_no }} {{ s.title }}</div>
   <div class="story">
-    {% for raw in (s.body or "").split("\n") if raw.strip() %}
-      {% set line = raw.strip() %}
-      {% if line.startswith("아빠:") %}<div class="bubble dad"><b>아빠</b>{{ line[3:].strip() }}</div>
-      {% elif line.startswith("딸:") %}<div class="bubble kid"><b>딸</b>{{ line[2:].strip() }}</div>
-      {% else %}<div class="narr">{{ line }}</div>{% endif %}
+    {% for ln in s.body | story_lines %}
+      {% if ln.kind == "narr" %}<div class="narr">{{ ln.text }}</div>
+      {% else %}<div class="bubble {{ 'kid' if ln.kind == 'kid' else 'dad' }}"><b>{{ ln.who }}</b>{{ ln.text }}</div>{% endif %}
     {% endfor %}
   </div>
   <div class="foot"><span>{{ handle }}</span>{% if index < total - 1 %}<span class="next">다음 →</span>{% endif %}</div>

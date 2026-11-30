@@ -30,10 +30,31 @@ def _data_uri(path: str | None) -> str:
     return f"data:{mime};base64," + base64.b64encode(Path(path).read_bytes()).decode()
 
 
+PARENTS = {"엄마", "아빠", "나", "할머니", "할아버지", "선생님", "남편", "아내"}
+KIDS = {"아들", "딸", "아이", "언니", "오빠", "형", "누나", "동생", "첫째", "둘째", "막내"}
+
+
+def _story_lines(body: str) -> list[dict]:
+    """'엄마: 대사' 줄은 말풍선, 나머지는 서술. 어른은 왼쪽 흰 말풍선, 아이는 오른쪽 색 말풍선."""
+    out = []
+    for raw in (body or "").split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        who, sep, text = line.partition(":")
+        who = who.strip()
+        if sep and 1 <= len(who) <= 4 and (who in PARENTS or who in KIDS):
+            out.append({"kind": "kid" if who in KIDS else "adult", "who": who, "text": text.strip()})
+        else:
+            out.append({"kind": "narr", "who": "", "text": line})
+    return out
+
+
 def _env() -> Environment:
     env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=select_autoescape(["html"]))
     env.filters["highlight"] = _highlight
     env.filters["data_uri"] = _data_uri
+    env.filters["story_lines"] = _story_lines
     return env
 
 

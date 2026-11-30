@@ -32,12 +32,14 @@ SCRIPT_SCHEMA = {
             },
         },
         "caption": {"type": "string"},
+        # 그림에 매번 똑같이 넣을 등장인물 생김새(영어). 쓰지 않는 채널은 ""
+        "characters": {"type": "string"},
         "mood": {"type": "string", "enum": ["upbeat", "calm", "serious", "tense"]},
         "keyword": {"type": "string"},
         "emoji": {"type": "string"},
         "hashtags": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["slides", "caption", "mood", "keyword", "emoji", "hashtags"],
+    "required": ["slides", "caption", "characters", "mood", "keyword", "emoji", "hashtags"],
     "additionalProperties": False,
 }
 
@@ -59,6 +61,7 @@ LAYOUT_RULES = """
 - caption 은 인스타 본문용 3~5문장. 해시태그는 caption 에 넣지 말고 hashtags 에 5~10개.
 - keyword 는 표지 배경에 크게 깔릴 영어 대문자 단어 하나(2~8자, 예: OPENAI, CHIP, ROBOT, LAW). 기사 핵심 대상.
 - emoji 는 기사 주제를 나타내는 이모지 딱 1개(예: 🤖 💸 ⚖️ 🔥 📱).
+- characters 는 채널 규칙에서 쓰라고 할 때만 채운다. 아니면 "".
 - 각 슬라이드의 prompt, image_mode, image 는 채널 규칙에서 쓰라고 할 때만 채운다. 아니면 prompt="", image_mode="none", image="".
 - mood 는 배경 색감과 릴스 배경음악 분위기: upbeat(신기하고 반가운 소식) · calm(정보·팁) · serious(규제·사회적 영향·논란) · tense(사고·위험·경쟁 격화).
 """
