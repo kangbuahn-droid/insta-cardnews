@@ -123,8 +123,9 @@ def _precheck(channel: Channel, script: dict) -> list[str]:
             continue
         raw = [l.strip() for l in (sl.get("body") or "").split("\n") if l.strip()]
         talk = [ln for ln in _story_lines(sl.get("body", "")) if ln["who"]]
-        if len(talk) > 2:
-            issues.append(f"{i}번 장: 대사(말풍선) {len(talk)}개 → 최대 2개로 줄일 것")
+        limit = int(channel.extra.get("max_bubbles", 2))
+        if len(talk) > limit:
+            issues.append(f"{i}번 장: 대사(말풍선) {len(talk)}개 → 최대 {limit}개로 줄이고 나머지는 서술로")
         for l in raw:
             if len(l) > 40:
                 issues.append(f"{i}번 장: 너무 긴 줄({len(l)}자) → 30자 안팎으로: {l[:20]}…")
