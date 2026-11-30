@@ -99,16 +99,21 @@ def prepare(post_id: int, feedback: str | None = None) -> None:
             try:
                 mood = script.get("mood", "calm")
                 frames = renderer.render(channel, script, post_id, reel=True) if renderer.supports_reel(channel) else images
-                clips = None
-                if channel.extra.get("voice") and voice.available():  # 목소리 입히기(기본 꺼짐)
-                    try:
-                        clips, _ = voice.make_clips(script)
-                    except Exception as e:
-                        _notify(f"#{post_id} 목소리 만들기 실패(음악만 넣음): {e}")
+                clips, voice_note = None, ""
+                if channel.extra.get("voice"):
+                    if not voice.available():
+                        voice_note = "목소리 없음: 서버 .env 에 TYPECAST_API_KEY 가 없어요"
+                    else:
+                        try:
+                            clips, voice_note = voice.make_clips(script)
+                            db.update(post_id, script=script)  # 배역 기록(/voicepin 용)
+                        except Exception as e:
+                            voice_note = f"목소리 실패(음악만): {e}"
+                            _notify(f"#{post_id} 목소리 만들기 실패(음악만 넣음): {e}")
                 video, music = reels.make_video(channel, frames, mood, images[0].parent / "reels.mp4", voice_clips=clips)
                 db.update(post_id, video=str(video), video_url=None)
                 music_name = ("자동 작곡" if music.name.startswith("music-") else music.name) if music else "없음"
-                video_note = f"(분위기: {mood}, 음악: {music_name})"
+                video_note = f"(분위기: {mood}, 음악: {music_name})" + (f"\n목소리: {voice_note}" if voice_note else "")
             except Exception as e:
                 traceback.print_exc()
                 _notify(f"#{post_id} 릴스 영상 생성 실패(캐러셀만 진행): {e}")
@@ -338,6 +343,7 @@ def voice_sample(post_id: int) -> None:
 
     def job():
         clips, cast_note = voice.make_clips(script)
+        db.update(post_id, script=script)
         _notify(f"#{post_id} 목소리 완성 🎙 이제 영상을 만들고 있어요(1~3분)")
         frames = renderer.render(channel, script, post_id, reel=True) if renderer.supports_reel(channel) \
             else [Path(p) for p in json.loads(row["images"])]
@@ -347,7 +353,7 @@ def voice_sample(post_id: int) -> None:
                       chat_id=telegram.chat_id(), supports_streaming="true",
                       caption=f"#{post_id} 목소리 샘플 (게시되지 않아요)\n{cast_note}"[:1000])
     if _background("목소리 샘플", job):
-        who = {"typecast": "타입캐스트", "openai": "OpenAI (타입캐스트 키를 못 찾아서 예전 목소리로 만들어요)"}.get(voice.provider(), voice.provider())
+        who = {"typecast": "타입캐스트", "openai": "OpenAI (VOICE_PROVIDER=openai 설정)"}.get(voice.provider(), voice.provider())
         telegram.send_text(f"#{post_id} 목소리 입힌 릴스 샘플 만드는 중… 2~5분 걸려요\n목소리: {who}")
     else:
         telegram.send_text("다른 작업 중이에요. 잠시 뒤 다시 보내 주세요.")
@@ -461,7 +467,7 @@ def _handle_message(msg: dict) -> None:
     if text.startswith("/start") or text.startswith("/help"):
         telegram.send_text(
             "블라인드 글을 그대로 붙여넣어 보내주세요.\n첫 줄 = 제목, 본문, 그리고 '---' 아래에 댓글을 한 줄씩.\n"
-            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/ytauto on·off 유튜브 쇼츠 자동 게시\n/health 서버 상태·저장공간\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기"
+            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/ytauto on·off 유튜브 쇼츠 자동 게시\n/health 서버 상태·저장공간\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기\n/voicepin 글번호 마음에 든 목소리 배역 고정"
         )
         return
     if text.startswith("/collect"):
@@ -556,6 +562,18 @@ def _handle_message(msg: dict) -> None:
             db.kv_set("yt_auto", parts[1].lower())
         state = "켜짐" if yt_auto() else ("꺼짐" if youtube.connected() else "꺼짐(유튜브 연결 전)")
         telegram.send_text(f"유튜브 쇼츠 자동 게시: {state}\n인스타 게시 시간에 쇼츠도 같이 올라가요. 끄기 /ytauto off · 켜기 /ytauto on")
+        return
+    if text.startswith("/voicepin"):
+        parts = text.split()
+        row = db.get(int(parts[1])) if len(parts) > 1 and parts[1].isdigit() else None
+        cast = (json.loads(row["script"]).get("voice_cast") if row and row["script"] else None)
+        if cast:
+            roster = voice.pin_roster(cast)
+            telegram.send_text("이 배역을 고정했어요. 다음 글부터 같은 역할은 이 목소리로 읽어요:\n" +
+                               "\n".join(f"· {w}: {n}" for w, n in roster.items()))
+        else:
+            telegram.send_text("현재 고정 배역:\n" + "\n".join(f"· {w}: {n}" for w, n in voice.get_roster().items()) +
+                               "\n\n마음에 든 릴스의 배역으로 바꾸려면 /voicepin 글번호")
         return
     if text.startswith("/health"):
         telegram.send_text(maintenance.status_text(CHANNELS))

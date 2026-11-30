@@ -3,7 +3,7 @@
 VOICE_PROVIDER = typecast | openai (비우면 TYPECAST_API_KEY 가 있으면 타입캐스트)
 - typecast: TYPECAST_API_KEY, 모델 TYPECAST_MODEL(기본 ssfm-v30). 타입캐스트 목소리 목록에서 AI가 배역을 고른다.
   감정은 앞뒤 문장을 보고 자동으로 넣는다(SmartPrompt).
-VOICE_LINES = dialogue(기본: 표지 제목 + 대사만, 30초대) | all(서술까지 전부, 1분 안팎)
+VOICE_LINES = all(기본: 서술까지 전부) | dialogue(표지 제목 + 대사만, 30초대)
 
 - 등장인물마다 어울리는 목소리와 말투를 AI(Claude)가 이야기를 보고 정한다(이야기마다 엄마가 30대일 수도, 할머니일 수도 있어서).
 - 서술(대사가 아닌 줄)은 이야기를 들려주는 '나' 목소리로 읽는다.
@@ -54,12 +54,13 @@ def provider() -> str:
     p = (env("VOICE_PROVIDER") or "").strip().lower()
     if p:
         return p
-    return "typecast" if env("TYPECAST_API_KEY") else ("openai" if env("OPENAI_API_KEY") else "none")
+    # OpenAI 목소리는 부자연스러워서 자동으로는 쓰지 않는다(VOICE_PROVIDER=openai 로 직접 지정할 때만)
+    return "typecast" if env("TYPECAST_API_KEY") else "none"
 
 
 def _slide_lines(slide: dict) -> list[tuple[str, str]]:
     """(말한 사람, 문장) 목록. 서술은 '나'. 기본은 대사만 읽어 영상을 짧게 유지."""
-    everything = (env("VOICE_LINES") or "dialogue").lower() == "all"
+    everything = (env("VOICE_LINES") or "all").lower() == "all"
     if slide["type"] == "cover":
         return [(NARRATOR, _spoken(slide["title"]))]
     if slide["type"] == "outro":
@@ -197,10 +198,16 @@ def tc_cast(script: dict) -> dict[str, tuple[str, str]]:
         "required": ["cast"], "additionalProperties": False}
     from .writer import MODEL, _client
     story = "\n".join(f"[{s['type']}] {s['title']}\n{s.get('body', '')}" for s in script["slides"])
+    roster = get_roster()
+    by_name = {_tc_name(v): v["voice_id"] for v in voices}
+    fixed = "\n".join(f"- {who}: {name} ({by_name[name]})" for who, name in roster.items() if name in by_name and who in speakers)
     r = _client().beta.messages.create(
         model=MODEL, max_tokens=3000,
         messages=[{"role": "user", "content": (
             "아래 한국 육아 썰을 오디오 웹툰으로 만든다. 말한 사람마다 어울리는 타입캐스트 목소리를 목록에서 하나씩 골라라.\n"
+            + (f"[채널 고정 배역: 반응이 좋았던 목소리. 이 사람들은 반드시 이 목소리를 그대로 쓴다. "
+               f"단, 이번 이야기에서 나이·성별이 확연히 다르면(예: '엄마'가 할머니 나이) 그 사람만 바꾼다]\n{fixed}\n" if fixed else "")
+            + "용도(use_cases)가 대화·오디오북·스토리텔링에 맞는 자연스러운 목소리를 고르고, 광고·뉴스·게임 캐릭터 같은 과장된 목소리는 피한다.\n"
             f"말한 사람: {', '.join(speakers)} ('나'는 이야기를 들려주는 사람)\n"
             "이야기 속 관계로 나이·성별을 판단해라(예: 서술자의 '엄마'면 할머니 나이). 아이는 child 목소리를 우선.\n"
             "한국어 이름의 목소리를 우선하고, 사람마다 다른 목소리를 써라. voice_id 는 목록에 있는 것만.\n\n"
@@ -215,6 +222,26 @@ def tc_cast(script: dict) -> dict[str, tuple[str, str]]:
     if missing:
         raise RuntimeError(f"목소리를 못 정한 사람: {', '.join(missing)}")
     return table
+
+
+# 반응이 좋았던 #39 릴스의 배역을 기본 고정 배역으로 쓴다. /voicepin 글번호 로 바꿀 수 있다.
+DEFAULT_ROSTER = {"나": "대진", "아들": "시우", "아빠": "상현", "엄마": "혜진"}
+
+
+def get_roster() -> dict[str, str]:
+    from . import db
+    try:
+        return json.loads(db.kv_get("voice_roster") or "") or DEFAULT_ROSTER
+    except Exception:
+        return DEFAULT_ROSTER
+
+
+def pin_roster(cast: dict[str, str]) -> dict[str, str]:
+    """이 글의 배역을 채널 고정 배역에 더한다(같은 역할은 덮어씀)."""
+    from . import db
+    roster = {**get_roster(), **cast}
+    db.kv_set("voice_roster", json.dumps(roster, ensure_ascii=False))
+    return roster
 
 
 def _read_wav(data: bytes) -> np.ndarray:
@@ -253,8 +280,9 @@ def make_clips(script: dict) -> tuple[list[np.ndarray], str]:
             nxt = " ".join(t for _, _, t in flat[k + 1:k + 3])
             per[i] += [tc_tts(text, table[who][0], prev, nxt), gap]
         clips = [np.concatenate(p) if p else np.zeros(0, dtype=np.float32) for p in per]
+        script["voice_cast"] = {who: name for who, (_, name) in table.items()}
         note = "\n".join(f"· {who}: {name}" for who, (_, name) in table.items())
-        return clips, "타입캐스트\n" + note
+        return clips, f"타입캐스트 {_tc_model()}\n" + note
     table = cast(script)
     note = "\n".join(f"· {who}: {v}" for who, (v, _) in table.items())
     return slide_audio(script, table), "OpenAI\n" + note
