@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<style>
+  /* 감성 에세이 카드: 실사 사진 + 어두운 바탕 + 가운데 글 + 노란 강조 */
+  :root { --bg:#0E0E0F; --ink:#F4F1EA; --dim:rgba(244,241,234,.62); --pt:#F5C84B; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { width:1080px; height:1350px; background:var(--bg); }
+  body { font-family:"Pretendard","Noto Sans CJK KR",sans-serif; color:var(--ink); word-break:keep-all; overflow-wrap:anywhere; }
+  .frame { position:relative; width:1080px; height:1350px; overflow:hidden; background:var(--bg); }
+  .count { position:absolute; right:40px; top:36px; z-index:3; font-size:24px; font-weight:600; color:#fff;
+           background:rgba(0,0,0,.45); padding:6px 16px; border-radius:999px; }
+  em { font-style:normal; color:var(--pt); }
+
+  /* 표지 */
+  .cover .bg { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .cover .shade { position:absolute; inset:0; background:linear-gradient(180deg,rgba(0,0,0,0) 40%,rgba(0,0,0,.55) 70%,rgba(0,0,0,.85) 100%); }
+  .cover .nobg { position:absolute; inset:0; background:radial-gradient(circle at 50% 35%,#3a3530,#0E0E0F 70%); }
+  .cover .main { position:absolute; left:60px; right:60px; bottom:120px; text-align:center; }
+  .cover .sub { font-size:38px; font-weight:600; color:var(--dim); margin-bottom:22px; }
+  .cover h1 { font-size:96px; line-height:1.18; font-weight:900; letter-spacing:-2px; color:#fff;
+              -webkit-text-stroke:3px #000; paint-order:stroke fill; text-shadow:0 6px 24px rgba(0,0,0,.6); }
+  .cover h1 em { color:var(--pt); }
+  .cover .handle { position:absolute; left:0; right:0; bottom:44px; text-align:center; font-size:26px; color:var(--dim); }
+
+  /* 본문 */
+  .photo { position:absolute; left:0; right:0; top:0; height:760px; }
+  .photo img { width:100%; height:100%; object-fit:cover; display:block; }
+  .photo::after { content:""; position:absolute; left:0; right:0; bottom:0; height:220px;
+                  background:linear-gradient(180deg,rgba(14,14,15,0),var(--bg)); }
+  .text { position:absolute; left:70px; right:70px; top:760px; bottom:90px; display:flex; flex-direction:column;
+          justify-content:center; align-items:center; text-align:center; gap:30px; }
+  .text p { font-size:calc(46px * var(--fs,1)); line-height:1.6; font-weight:500; }
+  .text p em { font-weight:700; }
+  .text.full { top:120px; }
+  .handle-s { position:absolute; left:0; right:0; bottom:34px; text-align:center; font-size:22px; color:rgba(244,241,234,.35); }
+
+  /* 마무리 */
+  .outro .text { top:700px; }
+  .outro h2 { font-size:58px; line-height:1.35; font-weight:800; }
+  .outro .cta { font-size:32px; color:var(--dim); font-weight:500; }
+  .outro .follow { margin-top:10px; font-size:30px; font-weight:700; color:var(--pt); border:2px solid var(--pt);
+                   padding:12px 30px; border-radius:999px; }
+</style>
+</head>
+<body>
+{% set s = slide %}
+{% set art = s.image_file | data_uri %}
+{% if s.type == "cover" %}
+<div class="frame cover">
+  {% if art %}<img class="bg" src="{{ art }}">{% else %}<div class="nobg"></div>{% endif %}
+  <div class="shade"></div>
+  <div class="main">
+    {% if s.body %}<div class="sub">{{ s.body }}</div>{% endif %}
+    <h1>{{ s.title | highlight }}</h1>
+  </div>
+  <div class="handle">{{ handle }}</div>
+</div>
+{% else %}
+<div class="frame {{ 'outro' if s.type == 'outro' else 'content' }}">
+  <div class="count">{{ index }}/{{ total }}</div>
+  {% if art %}<div class="photo"><img src="{{ art }}"></div>{% endif %}
+  <div class="text{% if not art %} full{% endif %}">
+    {% if s.type == "outro" %}
+      <h2>{{ s.title | highlight }}</h2>
+      {% if s.body %}<div class="cta">{{ s.body }}</div>{% endif %}
+      <div class="follow">팔로우하고 다음 이야기 받기</div>
+    {% else %}
+      {% for para in (s.body or "").split("\n\n") %}
+        <p>{{ para | highlight | replace("\n", "<br>" | safe) }}</p>
+      {% endfor %}
+    {% endif %}
+  </div>
+  <div class="handle-s">{{ handle }}</div>
+</div>
+{% endif %}
+<script>
+/* 글이 넘치면 사진을 조금 줄이고, 그래도 넘치면 글자를 줄인다 */
+window.fit = function () {
+  const t = document.querySelector('.text'), ph = document.querySelector('.photo');
+  if (!t) return;
+  const over = () => t.scrollHeight > t.clientHeight + 2;
+  if (ph) {
+    const h0 = ph.offsetHeight, top0 = t.offsetTop;
+    let cut = 0;
+    while (over() && cut < 220) { cut += 20; ph.style.height = (h0 - cut) + 'px'; t.style.top = (top0 - cut) + 'px'; }
+  }
+  let fs = 1;
+  while (over() && fs > 0.72) { fs -= 0.04; document.body.style.setProperty('--fs', fs.toFixed(2)); }
+};
+</script>
+</body>
+</html>
