@@ -50,9 +50,9 @@
   .scene { position:absolute; left:84px; top:96px; z-index:2; transform:rotate(-2deg); background:var(--pt); color:#fff;
            border:4px solid var(--ink); box-shadow:5px 5px 0 var(--ink); padding:8px 24px; border-radius:16px; font-size:40px; }
   .story { position:absolute; left:64px; right:64px; top:772px; bottom:110px; display:flex; flex-direction:column; justify-content:center; gap:18px; }
-  .narr { font-size:42px; line-height:1.55; font-weight:600; }
+  .narr { font-size:calc(42px * var(--fs, 1)); line-height:1.55; font-weight:600; }
   .bubble { position:relative; max-width:86%; padding:20px 30px 22px; border:4px solid var(--ink); border-radius:34px;
-            font-size:40px; line-height:1.45; font-weight:700; background:#fff; box-shadow:5px 5px 0 var(--ink); }
+            font-size:calc(40px * var(--fs, 1)); line-height:1.45; font-weight:700; background:#fff; box-shadow:5px 5px 0 var(--ink); }
   .bubble b { display:block; font-size:24px; font-weight:800; color:rgba(34,28,24,.55); margin-bottom:2px; }
   .bubble.dad { align-self:flex-start; border-bottom-left-radius:8px; }
   .bubble.kid { align-self:flex-end; background:var(--pt2); border-bottom-right-radius:8px; }
@@ -72,10 +72,35 @@
   .outro h2 { font-size:86px; line-height:1.25; }
   .outro p { margin-top:40px; font-size:44px; line-height:1.55; font-weight:700; }
   .chips { margin-top:60px; display:flex; gap:22px; }
+  .teaser { margin-top:34px; display:inline-block; font-size:32px; font-weight:800; color:var(--ink);
+            border-top:3px dashed rgba(34,28,24,.35); padding-top:22px; }
+  .teaser .emoji { margin-right:8px; }
+  .hook { position:absolute; left:64px; right:64px; top:210px; text-align:center; z-index:3; }
+  .hook span { display:inline-block; background:#fff; color:var(--ink); border:5px solid var(--ink); box-shadow:8px 8px 0 var(--ink);
+               padding:16px 36px; border-radius:22px; font-size:54px; transform:rotate(2deg); }
+
+  /* ---------- 릴스·쇼츠 전용 1080×1920 (위 140px·아래 330px 는 인스타·유튜브 버튼이 덮는 자리라 비워둔다) ---------- */
+  body.reel, body.reel .frame { height:1920px; }
+  .reel .top { top:150px; }
+  .reel .foot { bottom:340px; }
+  .reel .cover .main { bottom:430px; }
+  .reel .cover h1 { font-size:112px; }
+  .reel .cover .shade { background:linear-gradient(180deg,rgba(0,0,0,.4) 0%,rgba(0,0,0,0) 22%,rgba(0,0,0,0) 40%,rgba(0,0,0,.7) 62%,rgba(0,0,0,.9) 100%); }
+  .reel .cover .hook { top:300px; }
+  .reel .panel { top:250px; height:780px; }
+  .reel .scene { top:226px; font-size:46px; }
+  .reel .story { top:1080px; bottom:420px; gap:20px; }
+  .reel .narr { font-size:calc(48px * var(--fs, 1)); }
+  .reel .bubble { font-size:calc(46px * var(--fs, 1)); }
+  .reel .bubble b { font-size:27px; }
+  .reel .opanel { top:250px; height:640px; }
+  .reel .outro .main.withart { top:950px; }
+  .reel .outro .main.withart h2 { font-size:76px; }
+  .reel .teaser { font-size:36px; }
   .chips span { background:#fff; border:4px solid var(--ink); box-shadow:5px 5px 0 var(--ink); padding:14px 30px; border-radius:999px; font-size:34px; font-weight:800; }
 </style>
 </head>
-<body class="mood-{{ mood }}">
+<body class="mood-{{ mood }}{% if reel %} reel{% endif %}">
 {% set s = slide %}
 {% set art = s.image_file | data_uri %}
 {% set kind = {"upbeat": "유머썰", "calm": "감동썰", "serious": "뭉클썰", "tense": "반전썰"}.get(mood, "썰") %}
@@ -84,6 +109,7 @@
   {% if art %}<img class="bg" src="{{ art }}"><div class="shade"></div>
   {% else %}<div class="nobg"><div class="big emoji">{{ emoji or "👨‍👧" }}</div></div><div class="shade"></div>{% endif %}
   <div class="top"><span class="tag">{{ channel_name }}</span><span>{{ handle }}</span></div>
+  {% if reel and hook %}<div class="hook jua"><span>{{ hook }}</span></div>{% endif %}
   <div class="main">
     <div class="sticker jua">{{ kind }}</div>
     <h1 class="jua">{{ s.title | highlight }}</h1>
@@ -100,6 +126,7 @@
     <h2 class="jua">{{ s.title }}</h2>
     {% if s.body %}<p>{{ s.body }}</p>{% endif %}
     <div class="chips"><span>저장</span><span>공유</span><span>팔로우</span></div>
+    {% if teaser %}<div class="teaser"><span class="emoji">🔔</span>{{ teaser }}</div>{% endif %}
   </div>
   <div class="foot"><span>매일 육아 공감썰</span><span>{{ handle }}</span></div>
 </div>
@@ -117,5 +144,38 @@
   <div class="foot"><span>{{ handle }}</span>{% if index < total - 1 %}<span class="next">다음 →</span>{% endif %}</div>
 </div>
 {% endif %}
+<script>
+/* 글이 많아 아래가 넘치거나 그림에 가리면: 그림 칸을 조금씩 줄이고, 그래도 넘치면 글자를 조금 줄인다. */
+window.fit = function () {
+  const story = document.querySelector('.story'), panel = document.querySelector('.panel');
+  if (story && panel) {
+    const kids = [...story.children];
+    if (!kids.length) return;
+    const need = () => kids[kids.length - 1].getBoundingClientRect().bottom - kids[0].getBoundingClientRect().top;
+    const room = () => story.clientHeight;
+    const top0 = story.offsetTop, h0 = panel.offsetHeight, minH = h0 * 0.72;
+    let cut = 0;
+    while (need() > room() && h0 - cut > minH) {
+      cut += 20;
+      panel.style.height = (h0 - cut) + 'px';
+      story.style.top = (top0 - cut) + 'px';
+    }
+    let fs = 1;
+    while (need() > room() && fs > 0.7) {
+      fs -= 0.04;
+      document.body.style.setProperty('--fs', fs.toFixed(2));
+    }
+  }
+  /* 마무리 장: 아래 칸을 넘으면 그림을 줄인다 */
+  const om = document.querySelector('.outro .main.withart'), op = document.querySelector('.opanel'), foot = document.querySelector('.foot');
+  if (om && op && foot) {
+    const t0 = om.offsetTop, h0 = op.offsetHeight;
+    let cut = 0;
+    while (om.getBoundingClientRect().bottom > foot.getBoundingClientRect().top - 20 && cut < h0 * 0.35) {
+      cut += 20; op.style.height = (h0 - cut) + 'px'; om.style.top = (t0 - cut) + 'px';
+    }
+  }
+};
+</script>
 </body>
 </html>

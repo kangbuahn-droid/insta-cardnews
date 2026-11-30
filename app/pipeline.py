@@ -87,7 +87,8 @@ def prepare(post_id: int, feedback: str | None = None) -> None:
         if "reels" in channel.formats:
             try:
                 mood = script.get("mood", "calm")
-                video, music = reels.make_video(channel, images, mood, images[0].parent / "reels.mp4")
+                frames = renderer.render(channel, script, post_id, reel=True) if renderer.supports_reel(channel) else images
+                video, music = reels.make_video(channel, frames, mood, images[0].parent / "reels.mp4")
                 db.update(post_id, video=str(video), video_url=None)
                 music_name = ("자동 작곡" if music.name.startswith("music-") else music.name) if music else "없음"
                 video_note = f"(분위기: {mood}, 음악: {music_name})"

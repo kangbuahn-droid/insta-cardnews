@@ -37,9 +37,11 @@ SCRIPT_SCHEMA = {
         "mood": {"type": "string", "enum": ["upbeat", "calm", "serious", "tense"]},
         "keyword": {"type": "string"},
         "emoji": {"type": "string"},
+        # 릴스 첫 2초에 띄울 짧은 후킹 문구(쓰지 않는 채널은 "")
+        "hook": {"type": "string"},
         "hashtags": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["slides", "caption", "characters", "mood", "keyword", "emoji", "hashtags"],
+    "required": ["slides", "caption", "characters", "mood", "keyword", "emoji", "hook", "hashtags"],
     "additionalProperties": False,
 }
 

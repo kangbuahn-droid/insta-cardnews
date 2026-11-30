@@ -55,11 +55,18 @@ def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: s
     if music:
         cmd += ["-stream_loop", "-1", "-i", str(music)]
 
-    # 4:5 카드를 9:16 화면 가운데에 놓기
-    parts = [
-        f"[{i}:v]scale={W}:-2,pad={W}:{H}:0:(oh-ih)/2:color={bg},setsar=1,format=yuv420p[v{i}]"
-        for i in range(len(images))
-    ]
+    # 카드를 9:16 화면에 맞추고(이미 1080×1920 이면 그대로), 천천히 확대(표지는 조금 더 크게)
+    zoom = channel.extra.get("zoom", True)
+    parts = []
+    for i, d in enumerate(durations):
+        f = f"[{i}:v]scale={W}:-2,pad={W}:{H}:0:(oh-ih)/2:color={bg},setsar=1"
+        if zoom:
+            end = 1.10 if i == 0 else 1.04
+            frames = max(1, int(d * FPS))
+            # 흔들림 없이 확대하려고 1.5배로 키운 뒤 확대·축소
+            f += (f",scale={W * 3 // 2}:{H * 3 // 2},zoompan=z='1+{end - 1:.3f}*on/{frames}':"
+                  f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS}")
+        parts.append(f + f",format=yuv420p[v{i}]")
     last, offset = "v0", 0.0
     for i in range(1, len(images)):
         offset += durations[i - 1] - FADE
