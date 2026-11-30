@@ -278,7 +278,8 @@ def voice_sample(post_id: int) -> None:
                       chat_id=telegram.chat_id(), supports_streaming="true",
                       caption=f"#{post_id} 목소리 샘플 (게시되지 않아요)\n{cast_note}"[:1000])
     if _background("목소리 샘플", job):
-        telegram.send_text(f"#{post_id} 목소리 입힌 릴스 샘플 만드는 중… 2~5분 걸려요")
+        who = {"typecast": "타입캐스트", "openai": "OpenAI (타입캐스트 키를 못 찾아서 예전 목소리로 만들어요)"}.get(voice.provider(), voice.provider())
+        telegram.send_text(f"#{post_id} 목소리 입힌 릴스 샘플 만드는 중… 2~5분 걸려요\n목소리: {who}")
     else:
         telegram.send_text("다른 작업 중이에요. 잠시 뒤 다시 보내 주세요.")
 
