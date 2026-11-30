@@ -57,7 +57,10 @@ def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: s
 
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
     for img, d in zip(images, durations):
-        cmd += ["-loop", "1", "-t", f"{d}", "-framerate", str(FPS), "-i", str(img)]
+        if channel.extra.get("zoom", True):
+            cmd += ["-i", str(img)]  # 확대 효과는 그림 한 장에서 프레임을 만들어 낸다(가볍고 빠름)
+        else:
+            cmd += ["-loop", "1", "-t", f"{d}", "-framerate", str(FPS), "-i", str(img)]
     if music:
         cmd += ["-stream_loop", "-1", "-i", str(music)]
     if voice_wav:
@@ -73,7 +76,7 @@ def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: s
             frames = max(1, int(d * FPS))
             # 흔들림 없이 확대하려고 1.5배로 키운 뒤 확대·축소
             f += (f",scale={W * 3 // 2}:{H * 3 // 2},zoompan=z='1+{end - 1:.3f}*on/{frames}':"
-                  f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS}")
+                  f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS}")
         parts.append(f + f",format=yuv420p[v{i}]")
     last, offset = "v0", 0.0
     for i in range(1, len(images)):
@@ -93,7 +96,7 @@ def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: s
     cmd += ["-filter_complex", ";".join(parts), "-map", f"[{last}]"]
     if music or voice_wav:
         cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "128k", "-ar", "48000"]
-    cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-r", str(FPS),
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-r", str(FPS),
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", f"{total:.2f}", str(out)]
     subprocess.run(cmd, check=True)
     return out, music

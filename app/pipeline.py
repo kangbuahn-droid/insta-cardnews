@@ -11,10 +11,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import voice, youtube, collector, db, images as imagegen, ingest, instagram, performance, planner, reels, renderer, storage, telegram, writer
-from .config import TZ, Channel, load_channels
+from .config import DATA_DIR, TZ, Channel, load_channels
 
 CHANNELS: dict[str, Channel] = load_channels()
 _work_lock = threading.Lock()  # 오래 걸리는 작업(/collect, /tip)은 한 번에 하나씩, 뒤에서 돌린다
+
+
+BUSY_FILE = DATA_DIR / "busy"  # 작업 중 표시. 자동 업데이트는 이 파일이 있으면 재시작을 미룬다.
 
 
 def _background(name: str, fn) -> bool:
@@ -24,11 +27,16 @@ def _background(name: str, fn) -> bool:
 
     def run():
         try:
+            BUSY_FILE.write_text(name)
+        except Exception:
+            pass
+        try:
             fn()
         except Exception as e:
             traceback.print_exc()
             _notify(f"{name} 중 오류: {e}")
         finally:
+            BUSY_FILE.unlink(missing_ok=True)
             _work_lock.release()
 
     threading.Thread(target=run, daemon=True).start()
@@ -257,6 +265,7 @@ def voice_sample(post_id: int) -> None:
     def job():
         table = voice.cast(script)
         clips = voice.slide_audio(script, table)
+        _notify(f"#{post_id} 목소리 완성 🎙 이제 영상을 만들고 있어요(서버 성능에 따라 3~8분)")
         frames = renderer.render(channel, script, post_id, reel=True) if renderer.supports_reel(channel) \
             else [Path(p) for p in json.loads(row["images"])]
         out = renderer.out_dir(channel, post_id) / "reels-voice.mp4"
@@ -266,7 +275,7 @@ def voice_sample(post_id: int) -> None:
                       chat_id=telegram.chat_id(), supports_streaming="true",
                       caption=f"#{post_id} 목소리 샘플 (게시되지 않아요)\n{cast_note}"[:1000])
     if _background("목소리 샘플", job):
-        telegram.send_text(f"#{post_id} 목소리 입힌 릴스 샘플 만드는 중… (1~3분)")
+        telegram.send_text(f"#{post_id} 목소리 입힌 릴스 샘플 만드는 중… 목소리 1~2분 + 영상 3~8분 걸려요")
     else:
         telegram.send_text("다른 작업 중이에요. 잠시 뒤 다시 보내 주세요.")
 

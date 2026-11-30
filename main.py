@@ -89,6 +89,11 @@ def cmd_run() -> None:
     print("[run] settings OK", flush=True)
     try:
         from app import telegram
+        from app.pipeline import BUSY_FILE
+        if BUSY_FILE.exists():  # 재시작 때문에 끊긴 작업이 있었으면 알려준다
+            interrupted = BUSY_FILE.read_text(errors="ignore") or "작업"
+            BUSY_FILE.unlink(missing_ok=True)
+            WARNINGS.append(f"봇이 다시 켜지면서 진행 중이던 '{interrupted}'이(가) 끊겼어요. 한 번 더 요청해 주세요.")
         telegram.send_text("✅ 봇이 시작됐어요" + ("".join("\n\n⚠️ " + w for w in WARNINGS)))
     except Exception as e:
         print(f"[warn] telegram start message failed: {e}", flush=True)

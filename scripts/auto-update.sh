@@ -15,6 +15,10 @@ notify() {
     --data-urlencode "chat_id=${chat}" --data-urlencode "text=$1" >/dev/null
 }
 
+# 봇이 영상을 만드는 중이면(data/busy) 재시작을 미룬다. 30분 넘게 남아 있으면 멈춘 것으로 보고 진행.
+if [ -f data/busy ] && [ -n "$(find data/busy -mmin -30 2>/dev/null)" ]; then
+  echo "$(date) bot busy, update postponed"; exit 0
+fi
 branch=$(git rev-parse --abbrev-ref HEAD)
 git fetch -q origin "$branch" || { echo "$(date) fetch failed"; exit 1; }
 local_rev=$(git rev-parse HEAD); remote_rev=$(git rev-parse "origin/$branch")
