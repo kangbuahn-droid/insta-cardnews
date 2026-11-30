@@ -142,12 +142,25 @@ EMO_PROGS = [  # 슬프고 따뜻한 발라드 진행 (근음 반음, 화음)
 ]
 
 
+def _soft_piano(freq: float, n: int) -> np.ndarray:
+    """잔잔한 피아노: 부드럽게 시작해서 길게 울리고, 고음 배음은 적게."""
+    t = np.arange(n) / SR
+    out = np.zeros(n)
+    for k, amp in enumerate([1, 0.3, 0.1, 0.04], start=1):
+        out += amp * np.sin(2 * np.pi * freq * k * (1 + 0.0003 * k * k) * t) * np.exp(-t * (0.35 + 0.35 * k))
+    att = min(n, int(0.045 * SR))
+    out[:att] *= np.linspace(0, 1, att) ** 2
+    rel = min(n, int(0.8 * SR))
+    out[-rel:] *= np.linspace(1, 0, rel)
+    return out
+
+
 def compose_emotional(seconds: float = 40, seed: int | None = None) -> np.ndarray:
-    """눈물 나는 피아노 + 현악 발라드. 피아노로 조용히 시작 → 현악이 차오르고 → 멜로디."""
+    """잔잔한 감동 발라드: 느린 피아노(4분음 이하로 천천히) + 처음부터 깔리는 현악 패드 + 길게 끄는 멜로디."""
     rng = np.random.default_rng(seed)
     pick = random.Random(seed)
-    bpm = pick.randint(62, 72)
-    root = 48 + NOTE[pick.choice(["C", "D", "E", "F", "G", "A#"])]
+    bpm = pick.randint(54, 62)
+    root = 48 + NOTE[pick.choice(["C", "D", "E", "F", "G"])]
     prog = pick.choice(EMO_PROGS)
     beat = 60 / bpm
     bar = 4 * beat
@@ -161,47 +174,47 @@ def compose_emotional(seconds: float = 40, seed: int | None = None) -> np.ndarra
         start = int(b * bar * SR)
         deg, chord = prog[b % len(prog)]
         notes = [root + deg + iv for iv in chord]
-        # 피아노 아르페지오(8분음표): 저음 근음 → 화음 위로 올라갔다 내려옴
-        arp = [notes[0] - 12, notes[0], notes[1], notes[2], notes[1] + 12, notes[2], notes[1], notes[0]]
-        for i, m in enumerate(arp):
-            ln = int(beat * 2.5 * SR)
-            vel = 0.13 if i else 0.17
-            sig = _piano(_freq(m), ln, rng)
-            t0 = start + int(i * beat / 2 * SR)
-            _add(L, t0, sig, vel * (1.1 if m < root + 12 else 0.9))
-            _add(R, t0 + int(0.006 * SR), sig, vel * (0.9 if m < root + 12 else 1.1))
-        # 현악: 3마디째부터 들어와 점점 커짐
-        if b >= 2:
-            grow = min(1.0, (b - 1) / 4)
-            span = int(bar * SR) + int(0.8 * SR)
-            for i, m in enumerate(notes):
-                sig = _strings(_freq(m + 12), span, swell=bar * 0.6)
-                pan = 0.3 + 0.4 * i / max(1, len(notes) - 1)
-                _add(L, start, sig, 0.07 * grow * (1 - pan) * 2)
-                _add(R, start, sig, 0.07 * grow * pan * 2)
-            cello = _strings(_freq(notes[0] - 12), span, swell=bar * 0.5)
-            _add(L, start, cello, 0.09 * grow); _add(R, start, cello, 0.09 * grow)
-        # 멜로디: 5마디째부터, 2분음표 위주로 화음음에 가깝게 천천히
-        if b >= 4:
-            for half in range(2):
-                targets = [notes[pick.randrange(len(notes))] + 24]
+        span = int(bar * SR)
+        # 피아노: 마디 첫 박에 낮은 근음, 그 뒤 화음을 4분음표로 천천히 하나씩(튀지 않게 작고 부드럽게)
+        _add(L, start, _soft_piano(_freq(notes[0] - 12), span + int(1.5 * SR)), 0.16)
+        _add(R, start, _soft_piano(_freq(notes[0] - 12), span + int(1.5 * SR)), 0.16)
+        for i, m in enumerate([notes[1], notes[2], notes[0] + 12]):
+            sig = _soft_piano(_freq(m), int(bar * SR))
+            t0 = start + int((i + 1) * beat * SR)
+            _add(L, t0, sig, 0.085 if i != 1 else 0.075)
+            _add(R, t0 + int(0.01 * SR), sig, 0.085 if i != 1 else 0.075)
+        # 현악 패드: 처음부터 아주 작게 깔리고 천천히 커짐
+        grow = min(1.0, 0.35 + b / 6)
+        for i, m in enumerate(notes):
+            sig = _strings(_freq(m + 12), span + int(1.2 * SR), swell=bar * 0.8)
+            pan = 0.3 + 0.4 * i / max(1, len(notes) - 1)
+            _add(L, start, sig, 0.065 * grow * (1 - pan) * 2)
+            _add(R, start, sig, 0.065 * grow * pan * 2)
+        cello = _strings(_freq(notes[0] - 12), span + int(1.2 * SR), swell=bar * 0.7)
+        _add(L, start, cello, 0.08 * grow); _add(R, start, cello, 0.08 * grow)
+        # 멜로디: 4마디째부터, 마디마다 온음표 하나(가끔 2분음표 둘)로 길게
+        if b >= 3:
+            parts = [(0, bar)] if pick.random() < 0.6 else [(0, bar / 2), (bar / 2, bar / 2)]
+            for off, dur in parts:
+                target = notes[pick.randrange(len(notes))] + 24
                 cands = [root + 24 + o + 12 * k for k in (0, 1) for o in scale]
                 cands = [c for c in cands if abs(c - mel_prev) <= 4] or cands
-                m = min(cands, key=lambda c: abs(c - targets[0]) + 0.5 * abs(c - mel_prev))
+                m = min(cands, key=lambda c: abs(c - target) + 0.5 * abs(c - mel_prev))
                 mel_prev = m
-                ln = int(beat * 2.4 * SR)
-                sig = _piano(_freq(m), ln, rng) + 0.4 * _piano(_freq(m + 12), ln, rng)
-                t0 = start + int(half * beat * 2 * SR)
-                _add(L, t0, sig, 0.15); _add(R, t0, sig, 0.15)
+                ln = int((dur + 1.2) * SR)
+                sig = _soft_piano(_freq(m), ln) + 0.35 * _strings(_freq(m), ln, swell=0.6)
+                _add(L, start + int(off * SR), sig, 0.11); _add(R, start + int(off * SR), sig, 0.11)
 
     mix = np.stack([L, R], axis=1)
-    mix[:, 0] = _reverb(mix[:, 0], rng, seconds=3.2, mix=0.38)
-    mix[:, 1] = _reverb(mix[:, 1], rng, seconds=3.2, mix=0.38)
-    fade_in, fade_out = int(1.0 * SR), int(3.0 * SR)
+    mix[:, 0] = _lowpass(mix[:, 0], 4500)
+    mix[:, 1] = _lowpass(mix[:, 1], 4500)
+    mix[:, 0] = _reverb(mix[:, 0], rng, seconds=3.8, mix=0.45)
+    mix[:, 1] = _reverb(mix[:, 1], rng, seconds=3.8, mix=0.45)
+    fade_in, fade_out = int(2.0 * SR), int(3.5 * SR)
     mix[:fade_in] *= np.linspace(0, 1, fade_in)[:, None]
     mix[-fade_out:] *= np.linspace(1, 0, fade_out)[:, None]
     peak = np.max(np.abs(mix)) + 1e-9
-    return np.tanh(mix / peak * 1.1) / np.tanh(1.1) * 0.85
+    return np.tanh(mix / peak * 1.05) / np.tanh(1.05) * 0.8
 
 
 def compose(mood: str, seconds: float = 40, seed: int | None = None) -> np.ndarray:
