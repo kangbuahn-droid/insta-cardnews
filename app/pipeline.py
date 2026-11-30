@@ -85,6 +85,9 @@ def prepare(post_id: int, feedback: str | None = None) -> None:
     try:
         script = writer.write_script(channel, json.loads(row["source"]), feedback)
         db.update(post_id, script=script, status="written", error=None)
+        if script.get("review_fixes"):
+            _notify(f"#{post_id} 대본 검토 완료, {len(script['review_fixes'])}곳 고쳤어요:\n" +
+                    "\n".join(f"· {x}" for x in script["review_fixes"][:5]))
         art_warnings = imagegen.for_script(channel, script, renderer.out_dir(channel, post_id) / "art")
         if art_warnings:
             _notify(f"#{post_id} 그림 일부를 못 만들어서 디자인만으로 채웠어요:\n" + "\n".join(art_warnings[:3]))

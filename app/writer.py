@@ -102,12 +102,73 @@ def write_script(channel: Channel, source: dict, feedback: str | None = None) ->
         raise RuntimeError("응답이 길이 제한에 걸려 잘렸습니다.")
     text = "".join(b.text for b in response.content if b.type == "text")
     script = json.loads(text)
+    if (env("SCRIPT_REVIEW") or "on").lower() != "off":
+        script = review_script(channel, script)
     _normalize(script, channel)
     script["keyword"] = "".join(ch for ch in script.get("keyword", "").upper() if ch.isalnum())[:8]
     script["emoji"] = script.get("emoji", "")[:4]
     if source.get("source_name") and "출처" not in script["caption"]:
         script["caption"] = script["caption"].rstrip() + f"\n\n출처: {source['source_name']}"
     return script
+
+
+def _precheck(channel: Channel, script: dict) -> list[str]:
+    """규칙으로 바로 찾을 수 있는 문제(말풍선 수, 줄 길이, 말한 사람 형식)."""
+    from .renderer import KIDS, PARENTS, _story_lines
+    issues = []
+    if channel.template != "story":
+        return issues
+    for i, sl in enumerate(script.get("slides", []), start=1):
+        if sl.get("type") != "content":
+            continue
+        raw = [l.strip() for l in (sl.get("body") or "").split("\n") if l.strip()]
+        talk = [ln for ln in _story_lines(sl.get("body", "")) if ln["who"]]
+        if len(talk) > 2:
+            issues.append(f"{i}번 장: 대사(말풍선) {len(talk)}개 → 최대 2개로 줄일 것")
+        for l in raw:
+            if len(l) > 40:
+                issues.append(f"{i}번 장: 너무 긴 줄({len(l)}자) → 30자 안팎으로: {l[:20]}…")
+            who, sep, _ = l.partition(":")
+            w = who.strip()
+            if sep and len(w) <= 8 and w not in PARENTS | KIDS and not w.isdigit():
+                issues.append(f"{i}번 장: '{w}' 는 말한 사람 형식이 아님(괄호·수식어 없이 엄마/아빠/아들/딸… 중 하나로): {l[:20]}…")
+    return issues
+
+
+REVIEW_SCHEMA = {"type": "object", "properties": {"fixes": {"type": "array", "items": {"type": "string"}},
+                                                  "script": SCRIPT_SCHEMA},
+                 "required": ["fixes", "script"], "additionalProperties": False}
+
+
+def review_script(channel: Channel, script: dict) -> dict:
+    """완성된 대본을 한 번 더 검토해 고친다. 실패하면 원래 대본 그대로."""
+    issues = _precheck(channel, script)
+    try:
+        r = _client().beta.messages.create(
+            model=MODEL, max_tokens=10000,
+            system=channel.persona + "\n[작성 규칙]\n" + (channel.write_rules or DEFAULT_WRITE_RULES) + LAYOUT_RULES,
+            messages=[{"role": "user", "content": (
+                "아래 카드뉴스 대본을 게시 전에 꼼꼼히 검토하고, 문제가 있는 곳만 고친 최종 대본을 돌려줘라.\n"
+                "검토 항목: 맞춤법·띄어쓰기, 어색한 문장, 등장인물 호칭·나이·관계가 앞뒤로 같은지, 이야기 앞뒤 모순, "
+                "작성 규칙(장 수, 줄 수, 대사 형식 '말한 사람: 대사', 장면당 말풍선 개수, 한 줄 길이) 위반, "
+                "대사 속 행동 지문(괄호로 쓰거나 서술 줄로 뺄 것), 그림 설명(image)과 장면 내용이 맞는지, caption 마지막 줄 규칙.\n"
+                "문제가 없는 부분은 그대로 두고 이야기의 재미·감동은 해치지 마라. fixes 에는 고친 내용을 한국어로 짧게(없으면 빈 목록).\n"
+                + ("\n[자동 점검에서 찾은 문제]\n" + "\n".join(f"- {x}" for x in issues) + "\n" if issues else "")
+                + "\n[대본 JSON]\n" + json.dumps(script, ensure_ascii=False))}],
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+        )
+        if r.stop_reason in ("refusal", "max_tokens"):
+            return script
+        data = json.loads("".join(b.text for b in r.content if b.type == "text"))
+        fixed = data["script"]
+        if not fixed.get("slides") or fixed["slides"][0]["type"] != "cover":
+            return script
+        fixed["review_fixes"] = data["fixes"][:10]
+        return fixed
+    except Exception as e:
+        print(f"[writer] 대본 검토 실패(원래 대본 사용): {e}", flush=True)
+        return script
 
 
 def _normalize(script: dict, channel: Channel) -> None:
