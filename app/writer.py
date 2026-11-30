@@ -153,10 +153,13 @@ def review_script(channel: Channel, script: dict) -> dict:
                 "검토 항목: 맞춤법·띄어쓰기, 어색한 문장, 등장인물 호칭·나이·관계가 앞뒤로 같은지, 이야기 앞뒤 모순, "
                 "작성 규칙(장 수, 줄 수, 대사 형식 '말한 사람: 대사', 장면당 말풍선 개수, 한 줄 길이) 위반, "
                 "대사 속 행동 지문(괄호로 쓰거나 서술 줄로 뺄 것), 그림 설명(image)과 장면 내용이 맞는지, caption 마지막 줄 규칙.\n"
+                "그다음 편집자처럼 이야기 품질을 냉정하게 평가해라: 첫 장 궁금증, 장면마다 이야기가 나아가는지, 감정이 쌓이는지, "
+                "마지막 한 마디의 힘, 문장이 자연스러운 한국어인지, 채팅 줄임말·뜬금없는 문장이 없는지. "
+                "10점 만점에 8점이 안 되는 부분은 등장인물·줄거리 뼈대는 유지한 채 더 구체적이고 생생하게 다시 써라.\n"
                 "문제가 없는 부분은 그대로 두고 이야기의 재미·감동은 해치지 마라. fixes 에는 고친 내용을 한국어로 짧게(없으면 빈 목록).\n"
                 + ("\n[자동 점검에서 찾은 문제]\n" + "\n".join(f"- {x}" for x in issues) + "\n" if issues else "")
                 + "\n[대본 JSON]\n" + json.dumps(script, ensure_ascii=False))}],
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
+            output_config={"effort": "high", "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
             betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         )
         if r.stop_reason in ("refusal", "max_tokens"):
