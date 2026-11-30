@@ -26,11 +26,13 @@ def resolve_host(token: str, user_id: str) -> tuple[str | None, str]:
     fixed = (env("IG_GRAPH_HOST") or "auto").strip()
     # 토큰 모양으로 바로 판별: EAA… = 페이스북 로그인 방식(graph.facebook.com), IG… = 인스타 로그인 방식
     # (한도에 걸린 순간 확인 호출이 실패해서 엉뚱한 주소로 보내던 문제 방지)
-    if fixed in ("", "auto"):
-        guess = "graph.facebook.com" if token.startswith("EAA") else "graph.instagram.com" if token.startswith("IG") else None
-        if guess:
-            _host_cache[token] = guess
-            return guess, ""
+    # .env 의 IG_GRAPH_HOST 가 토큰 종류와 안 맞아도 토큰 모양을 우선한다.
+    guess = "graph.facebook.com" if token.startswith("EAA") else "graph.instagram.com" if token.startswith("IG") else None
+    if guess:
+        if fixed not in ("", "auto", guess):
+            print(f"[instagram] IG_GRAPH_HOST={fixed} 는 이 토큰과 맞지 않아 {guess} 를 씁니다", flush=True)
+        _host_cache[token] = guess
+        return guess, ""
     hosts = HOSTS if fixed in ("", "auto") else [fixed] + [h for h in HOSTS if h != fixed]
     last_err = ""
     for host in hosts:
