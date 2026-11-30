@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from . import db, instagram
 from .config import TZ, Channel
 
-REFRESH_HOURS = 6
+REFRESH_HOURS = 12
 TRACK_DAYS = 7
 
 
@@ -42,6 +42,8 @@ def collect(channels: dict[str, Channel], force: bool = False) -> list[str]:
     since = (datetime.now() - timedelta(days=TRACK_DAYS)).isoformat(timespec="seconds")
     stale = (datetime.now() - timedelta(hours=REFRESH_HOURS)).isoformat(timespec="seconds")
     errors = []
+    if instagram.rate_limited_now():  # 호출 한도에 걸린 동안은 성과 수집을 쉰다
+        return errors
     for row in db.published_since(since):
         channel = channels.get(row["channel"])
         if not channel or (not force and row["insights_at"] and row["insights_at"] > stale):

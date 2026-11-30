@@ -45,6 +45,23 @@ class InstagramError(RuntimeError):
     pass
 
 
+class RateLimited(InstagramError):
+    """Meta 호출 한도 초과(코드 4, 17, 32, 613). 잠시 쉬었다가 다시 해야 함."""
+
+
+RATE_CODES = {4, 17, 32, 613}
+RATE_KEY = "ig_ratelimit_until"
+
+
+def rate_limited_now() -> bool:
+    until = db.kv_get(RATE_KEY)
+    return bool(until and until > datetime.now().isoformat(timespec="seconds"))
+
+
+def _mark_rate_limited(minutes: int = 60) -> None:
+    db.kv_set(RATE_KEY, (datetime.now() + timedelta(minutes=minutes)).isoformat(timespec="seconds"))
+
+
 def _token(channel: Channel) -> str:
     # 자동 갱신된 토큰이 있으면 그것을 우선 사용
     return db.kv_get(f"token:{channel.ig_token_env}") or channel.ig_token
@@ -59,19 +76,23 @@ def _call(method: str, path: str, token: str, **params) -> dict:
     data = r.json()
     if r.status_code >= 400 or "error" in data:
         err = data.get("error", {})
+        if err.get("code") in RATE_CODES:
+            _mark_rate_limited()
+            raise RateLimited(f"{err.get('code')} {err.get('message', r.text)}")
         raise InstagramError(f"{err.get('code')} {err.get('message', r.text)}")
     return data
 
 
 def _wait_ready(container_id: str, token: str, timeout: int = 300) -> None:
-    deadline = time.time() + timeout
+    deadline, wait = time.time() + timeout, 3.0
     while time.time() < deadline:
         status = _call("GET", container_id, token, fields="status_code,status").get("status_code")
         if status == "FINISHED":
             return
         if status in ("ERROR", "EXPIRED"):
             raise InstagramError(f"컨테이너 {container_id} 처리 실패: {status}")
-        time.sleep(5)
+        time.sleep(wait)
+        wait = min(wait * 1.6, 30)  # 확인 간격을 점점 늘려 호출 수를 줄인다
     raise InstagramError(f"컨테이너 {container_id} 처리 시간 초과")
 
 
@@ -84,6 +105,7 @@ def publish_carousel(channel: Channel, image_urls: list[str], caption: str) -> s
     for url in image_urls:
         child = _call("POST", f"{user_id}/media", token, image_url=url, is_carousel_item="true")
         children.append(child["id"])
+    time.sleep(5)
     for cid in children:
         _wait_ready(cid, token)
 

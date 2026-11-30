@@ -184,6 +184,12 @@ def publish(post_id: int) -> None:
             done.append("릴스")
         db.update(post_id, status="published", published_at=db.now())
         _notify(f"#{post_id} 게시 완료 ({channel.display_name}: {', '.join(done) or '이미 게시됨'})")
+    except instagram.RateLimited as e:
+        # 한도 초과는 기다리면 풀린다. 승인 상태로 두고 1시간 뒤 자동으로 다시 올린다.
+        db.update(post_id, status="approved", error=str(e))
+        db.kv_set("retry_post", str(post_id))
+        _notify(f"#{post_id} 인스타 호출 한도에 걸렸어요(잠시 너무 많이 요청함). "
+                "1시간 뒤 자동으로 다시 올릴게요. 직접 하실 건 없어요.")
     except Exception as e:
         traceback.print_exc()
         db.update(post_id, status="failed", error=str(e))
@@ -201,7 +207,7 @@ def publish_due(now: datetime | None = None) -> None:
             if not (slot_time <= now < slot_time + timedelta(minutes=15)):
                 continue
             key = f"slot:{name}:{slot_time.date()}:{slot}"
-            if db.kv_get(key):
+            if db.kv_get(key) or instagram.rate_limited_now():
                 continue
             db.kv_set(key, "1")
             queue = db.by_status("approved", name)
@@ -213,6 +219,14 @@ def publish_due(now: datetime | None = None) -> None:
 
 def performance_due() -> None:
     performance.weekly_due(CHANNELS, _notify)
+    # 호출 한도로 미뤄 둔 게시가 있으면, 한도가 풀린 뒤 자동 재시도
+    pid = db.kv_get("retry_post")
+    if pid and not instagram.rate_limited_now():
+        db.kv_set("retry_post", "")
+        row = db.get(int(pid)) if pid.isdigit() else None
+        if row and row["status"] == "approved":
+            _notify(f"#{pid} 다시 올려볼게요")
+            publish(int(pid))
 
 
 # ---------- 텔레그램 이벤트 ----------
@@ -347,6 +361,9 @@ def _handle_message(msg: dict) -> None:
     if text.startswith("/retry"):
         parts = text.split()
         if len(parts) > 1 and parts[1].isdigit() and db.get(int(parts[1])):
+            if instagram.rate_limited_now():
+                telegram.send_text("지금은 인스타 호출 한도에 걸려 있어요. 풀리면 자동으로 다시 올라가요.")
+                return
             telegram.send_text(f"#{parts[1]} 다시 게시합니다")
             publish(int(parts[1]))
         else:
