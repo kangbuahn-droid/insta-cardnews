@@ -179,7 +179,15 @@ def prepare_new() -> None:
 
 # ---------- 게시 ----------
 
+_publish_lock = threading.Lock()  # 같은 글이 두 번 올라가지 않게 게시는 한 번에 하나씩
+
+
 def publish(post_id: int) -> None:
+    with _publish_lock:
+        _publish(post_id)
+
+
+def _publish(post_id: int) -> None:
     row = db.get(post_id)
     channel = CHANNELS[row["channel"]]
     _yt_enqueue(post_id)  # 유튜브 쇼츠도 같은 시간에 올린다(인스타가 막혀도 유튜브는 따로 진행)
@@ -401,10 +409,18 @@ def _handle_button(cb: dict) -> None:
         telegram.answer_callback(cb["id"], "승인했어요. 다음 게시 시간에 올라갑니다.")
         telegram.clear_buttons(msg_id, "✅ 승인됨(예약)")
     elif action == "now":
+        if _publish_lock.locked():
+            telegram.answer_callback(cb["id"], "다른 글을 게시하는 중이에요. 잠시 뒤 다시 눌러 주세요.")
+            return
         telegram.answer_callback(cb["id"], "게시를 시작합니다")
         telegram.clear_buttons(msg_id, "🚀 게시 중")
         db.update(post_id, status="approved")
-        publish(post_id)
+        if instagram.rate_limited_now():
+            _notify(f"#{post_id} 지금은 인스타 호출 한도에 걸려 있어요. 풀리면(최대 1시간) 자동으로 올릴게요.")
+            db.kv_set("retry_post", str(post_id))
+            return
+        _notify(f"#{post_id} 인스타에 올리는 중… (릴스 처리까지 1~3분)")
+        threading.Thread(target=publish, args=(post_id,), daemon=True).start()
     elif action == "discard":
         db.update(post_id, status="discarded", source="{}", script=None)  # 원문은 지움
         telegram.answer_callback(cb["id"], "폐기했어요")
