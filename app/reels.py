@@ -38,13 +38,19 @@ def pick_music(mood: str, work_dir: Path | None = None, seconds: float = 40) -> 
     return music_gen.generate(mood, work_dir / f"music-{mood}.wav", seconds=seconds, seed=random.randrange(1 << 30))
 
 
-def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: str | None = None) -> tuple[Path, Path | None]:
-    """(영상 경로, 사용한 음악 경로) 반환."""
+def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: str | None = None,
+               voice_clips: list | None = None) -> tuple[Path, Path | None]:
+    """(영상 경로, 사용한 음악 경로) 반환. voice_clips(장마다 목소리)가 있으면 목소리 길이에 맞춰 장 길이를 늘리고 음악은 낮게 깐다."""
     bg = bg or channel.extra.get("reels_bg", "0x0E1426")
     # 채널별 장당 시간(글이 많은 썰 채널은 길게), 분위기→음악 스타일 바꾸기
     cover_sec = float(channel.extra.get("cover_sec", COVER_SEC))
     slide_sec = float(channel.extra.get("slide_sec", SLIDE_SEC))
     durations = [cover_sec] + [slide_sec] * (len(images) - 1)
+    voice_wav = None
+    if voice_clips:
+        from . import voice
+        voice_wav = out.parent / "voice.wav"
+        durations = voice.build_track(voice_clips, durations, FADE, voice_wav)
     mood = (channel.extra.get("music_moods") or {}).get(mood, mood)
     total = sum(durations) - FADE * (len(images) - 1)
     music = pick_music(mood, out.parent, seconds=total + 2)
@@ -54,6 +60,8 @@ def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: s
         cmd += ["-loop", "1", "-t", f"{d}", "-framerate", str(FPS), "-i", str(img)]
     if music:
         cmd += ["-stream_loop", "-1", "-i", str(music)]
+    if voice_wav:
+        cmd += ["-i", str(voice_wav)]
 
     # 카드를 9:16 화면에 맞추고(이미 1080×1920 이면 그대로), 천천히 확대(표지는 조금 더 크게)
     zoom = channel.extra.get("zoom", True)
@@ -72,11 +80,18 @@ def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: s
         offset += durations[i - 1] - FADE
         parts.append(f"[{last}][v{i}]xfade=transition=slideleft:duration={FADE}:offset={offset:.2f}[x{i}]")
         last = f"x{i}"
+    a = len(images)
     if music:
-        a = len(images)
-        parts.append(f"[{a}:a]atrim=0:{total:.2f},afade=t=in:d=1,afade=t=out:st={total - 1.5:.2f}:d=1.5,volume=0.8[aout]")
+        vol = 0.22 if voice_wav else 0.8  # 목소리가 있으면 음악은 낮게
+        parts.append(f"[{a}:a]atrim=0:{total:.2f},afade=t=in:d=1,afade=t=out:st={total - 1.5:.2f}:d=1.5,volume={vol}"
+                     + ("[mus]" if voice_wav else "[aout]"))
+    if voice_wav:
+        v = a + 1 if music else a
+        parts.append(f"[{v}:a]atrim=0:{total:.2f},aresample=48000,volume=1.0" + ("[vox]" if music else "[aout]"))
+        if music:
+            parts.append("[mus]aresample=48000[mus2];[mus2][vox]amix=inputs=2:duration=first:normalize=0[aout]")
     cmd += ["-filter_complex", ";".join(parts), "-map", f"[{last}]"]
-    if music:
+    if music or voice_wav:
         cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "128k", "-ar", "48000"]
     cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-r", str(FPS),
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", f"{total:.2f}", str(out)]

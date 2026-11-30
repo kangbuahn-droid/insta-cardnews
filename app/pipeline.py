@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import youtube, collector, db, images as imagegen, ingest, instagram, performance, planner, reels, renderer, storage, telegram, writer
+from . import voice, youtube, collector, db, images as imagegen, ingest, instagram, performance, planner, reels, renderer, storage, telegram, writer
 from .config import TZ, Channel, load_channels
 
 CHANNELS: dict[str, Channel] = load_channels()
@@ -88,7 +88,13 @@ def prepare(post_id: int, feedback: str | None = None) -> None:
             try:
                 mood = script.get("mood", "calm")
                 frames = renderer.render(channel, script, post_id, reel=True) if renderer.supports_reel(channel) else images
-                video, music = reels.make_video(channel, frames, mood, images[0].parent / "reels.mp4")
+                clips = None
+                if channel.extra.get("voice") and voice.available():  # 목소리 입히기(기본 꺼짐)
+                    try:
+                        clips = voice.slide_audio(script, voice.cast(script))
+                    except Exception as e:
+                        _notify(f"#{post_id} 목소리 만들기 실패(음악만 넣음): {e}")
+                video, music = reels.make_video(channel, frames, mood, images[0].parent / "reels.mp4", voice_clips=clips)
                 db.update(post_id, video=str(video), video_url=None)
                 music_name = ("자동 작곡" if music.name.startswith("music-") else music.name) if music else "없음"
                 video_note = f"(분위기: {mood}, 음악: {music_name})"
@@ -236,6 +242,35 @@ YT_SETUP_HELP = ("유튜브가 아직 연결되지 않았어요. 처음 한 번�
                  "연결 방법은 Claude 대화의 안내를 따라 주세요. 연결 전에는 '📥 쇼츠 파일·제목 받기'로 직접 올릴 수 있어요.")
 
 
+def voice_sample(post_id: int) -> None:
+    """이미 만든 글로 '목소리 입힌 릴스' 샘플을 만들어 텔레그램으로 보낸다. 게시물·기본 설정은 바꾸지 않는다."""
+    row = db.get(post_id)
+    if not row or not row["script"]:
+        telegram.send_text(f"#{post_id} 글을 찾지 못했어요.")
+        return
+    if not voice.available():
+        telegram.send_text("목소리를 만들려면 서버 .env 에 OPENAI_API_KEY 가 있어야 해요.")
+        return
+    channel = CHANNELS.get(row["channel"])
+    script = json.loads(row["script"])
+
+    def job():
+        table = voice.cast(script)
+        clips = voice.slide_audio(script, table)
+        frames = renderer.render(channel, script, post_id, reel=True) if renderer.supports_reel(channel) \
+            else [Path(p) for p in json.loads(row["images"])]
+        out = renderer.out_dir(channel, post_id) / "reels-voice.mp4"
+        reels.make_video(channel, frames, script.get("mood", "calm"), out, voice_clips=clips)
+        cast_note = "\n".join(f"· {who}: {v} ({how[:40]})" for who, (v, how) in table.items())
+        telegram.call("sendVideo", files={"video": (out.name, out.read_bytes(), "video/mp4")}, http_timeout=180,
+                      chat_id=telegram.chat_id(), supports_streaming="true",
+                      caption=f"#{post_id} 목소리 샘플 (게시되지 않아요)\n{cast_note}"[:1000])
+    if _background("목소리 샘플", job):
+        telegram.send_text(f"#{post_id} 목소리 입힌 릴스 샘플 만드는 중… (1~3분)")
+    else:
+        telegram.send_text("다른 작업 중이에요. 잠시 뒤 다시 보내 주세요.")
+
+
 def _youtube_button(post_id: int, upload: bool) -> None:
     row = db.get(post_id)
     if not row or not row["video"] or not row["script"]:
@@ -336,7 +371,7 @@ def _handle_message(msg: dict) -> None:
     if text.startswith("/start") or text.startswith("/help"):
         telegram.send_text(
             "블라인드 글을 그대로 붙여넣어 보내주세요.\n첫 줄 = 제목, 본문, 그리고 '---' 아래에 댓글을 한 줄씩.\n"
-            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)"
+            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기"
         )
         return
     if text.startswith("/collect"):
@@ -412,6 +447,17 @@ def _handle_message(msg: dict) -> None:
              "올리기 싫은 글은 미리보기의 '취소' 버튼을 누르세요.\n끄려면 /auto off")
             if on else
             "🙋 자동 게시 꺼짐: 글마다 승인 버튼을 눌러야 올라가요.\n켜려면 /auto on")
+        return
+    if text.startswith("/voice"):
+        parts = text.split()
+        if len(parts) > 1 and parts[1].isdigit():
+            voice_sample(int(parts[1]))
+        else:
+            latest = db.latest_with_video()
+            if latest:
+                voice_sample(latest)
+            else:
+                telegram.send_text("사용법: /voice 글번호 (그 글의 릴스에 목소리를 입힌 샘플을 보내드려요)")
         return
     if text.startswith("/retry"):
         parts = text.split()

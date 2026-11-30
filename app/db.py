@@ -120,3 +120,10 @@ def published_since(since_iso: str, channel: str | None = None) -> list[sqlite3.
         args.append(channel)
     with connect() as c:
         return list(c.execute(q + " ORDER BY published_at", args).fetchall())
+
+
+def latest_with_video() -> int | None:
+    """릴스 영상이 있는 가장 최근 글 번호."""
+    with connect() as c:
+        row = c.execute("SELECT id FROM posts WHERE video IS NOT NULL AND script IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+    return row["id"] if row else None
