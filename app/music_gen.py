@@ -135,10 +135,11 @@ def _strings(freq: float, n: int, swell: float) -> np.ndarray:
     return out * env / 4
 
 
-EMO_PROGS = [  # 슬프고 따뜻한 발라드 진행 (근음 반음, 화음)
-    [(9, MIN), (5, MAJ), (0, MAJ), (7, MAJ)],          # vi - IV - I - V
-    [(0, MAJ), (7, MAJ), (9, MIN), (4, MIN), (5, MAJ), (0, MAJ), (5, MAJ), (7, MAJ)],  # 캐논 느낌
-    [(5, MAJ7), (7, MAJ), (4, MIN7), (9, MIN)],       # IV - V - iii - vi
+EMO_PROGS = [  # 사랑스럽고 포근한 장조 진행 (근음 반음, 화음)
+    [(0, MAJ7), (5, MAJ7), (0, MAJ7), (5, MAJ7)],     # Imaj7 - IVmaj7 반복: 포근함
+    [(0, MAJ), (4, MIN), (5, MAJ), (0, MAJ)],         # I - iii - IV - I
+    [(5, MAJ7), (0, MAJ), (7, SUS2), (0, MAJ)],       # IV - I - Vsus - I
+    [(0, MAJ), (7, MAJ), (5, MAJ7), (0, MAJ)],        # I - V - IV - I
 ]
 
 
@@ -156,7 +157,7 @@ def _soft_piano(freq: float, n: int) -> np.ndarray:
 
 
 def compose_emotional(seconds: float = 40, seed: int | None = None) -> np.ndarray:
-    """잔잔한 감동 발라드: 느린 피아노(4분음 이하로 천천히) + 처음부터 깔리는 현악 패드 + 길게 끄는 멜로디."""
+    """잔잔하고 포근한 사랑 테마(장조): 느린 피아노(4분음 이하로 천천히) + 처음부터 깔리는 현악 패드 + 길게 끄는 멜로디."""
     rng = np.random.default_rng(seed)
     pick = random.Random(seed)
     bpm = pick.randint(54, 62)
