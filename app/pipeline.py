@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import collector, db, images as imagegen, ingest, instagram, performance, planner, reels, renderer, storage, telegram, writer
+from . import youtube, collector, db, images as imagegen, ingest, instagram, performance, planner, reels, renderer, storage, telegram, writer
 from .config import TZ, Channel, load_channels
 
 CHANNELS: dict[str, Channel] = load_channels()
@@ -229,6 +229,42 @@ def performance_due() -> None:
             publish(int(pid))
 
 
+# ---------- 유튜브 쇼츠 ----------
+
+YT_SETUP_HELP = ("유튜브가 아직 연결되지 않았어요. 처음 한 번만 연결하면 돼요.\n"
+                 "연결 방법은 Claude 대화의 안내를 따라 주세요. 연결 전에는 '📥 쇼츠 파일·제목 받기'로 직접 올릴 수 있어요.")
+
+
+def _youtube_button(post_id: int, upload: bool) -> None:
+    row = db.get(post_id)
+    if not row or not row["video"] or not row["script"]:
+        telegram.send_text(f"#{post_id} 쇼츠로 쓸 영상이 없어요.")
+        return
+    meta = youtube.shorts_meta(json.loads(row["script"]))
+    if row["youtube_url"]:
+        telegram.send_text(f"#{post_id} 이미 올렸어요: {row['youtube_url']}")
+        return
+    if not upload or not youtube.connected():
+        if upload:
+            telegram.send_text(YT_SETUP_HELP)
+        video = Path(row["video"])
+        telegram.call("sendDocument", files={"document": (f"shorts-{post_id}.mp4", video.read_bytes(), "video/mp4")},
+                      http_timeout=180, chat_id=telegram.chat_id(), caption="쇼츠용 영상 파일")
+        telegram.send_text(f"[쇼츠 제목]\n{meta['title']}")
+        telegram.send_text(f"[쇼츠 설명]\n{meta['description']}")
+        telegram.send_text("유튜브 앱에서 올릴 때 '변경된 콘텐츠 또는 합성 콘텐츠'(AI 사용 표시)를 '예'로 체크해 주세요.")
+        return
+
+    def job():
+        url = youtube.upload(Path(row["video"]), meta)
+        db.update(post_id, youtube_url=url)
+        _notify(f"#{post_id} 유튜브 쇼츠 업로드 완료 ▶️ {url}")
+    if not _background("유튜브 업로드", job):
+        telegram.send_text("다른 작업 중이에요. 잠시 뒤 다시 눌러 주세요.")
+    else:
+        telegram.send_text(f"#{post_id} 유튜브 쇼츠 올리는 중…")
+
+
 # ---------- 텔레그램 이벤트 ----------
 
 def handle_updates() -> None:
@@ -263,6 +299,9 @@ def _handle_button(cb: dict) -> None:
         db.update(post_id, status="discarded", source="{}", script=None)  # 원문은 지움
         telegram.answer_callback(cb["id"], "폐기했어요")
         telegram.clear_buttons(msg_id, "🗑 폐기됨")
+    elif action in ("yt", "ytfile"):
+        telegram.answer_callback(cb["id"], "유튜브 쇼츠 준비 중…")
+        _youtube_button(post_id, upload=(action == "yt"))
     elif action == "rewrite":
         telegram.answer_callback(cb["id"], "수정 요청을 답장으로 보내주세요")
         ask = telegram.send_text(
@@ -296,7 +335,7 @@ def _handle_message(msg: dict) -> None:
     if text.startswith("/start") or text.startswith("/help"):
         telegram.send_text(
             "블라인드 글을 그대로 붙여넣어 보내주세요.\n첫 줄 = 제목, 본문, 그리고 '---' 아래에 댓글을 한 줄씩.\n"
-            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)"
+            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)"
         )
         return
     if text.startswith("/collect"):
@@ -331,6 +370,21 @@ def _handle_message(msg: dict) -> None:
             telegram.send_text("주제를 기획하고 있어요…")
         else:
             telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
+        return
+    if text.startswith("/youtube"):
+        arg = text[8:].strip()
+        if not youtube.configured():
+            telegram.send_text("서버 .env 에 YT_CLIENT_ID 와 YT_CLIENT_SECRET 을 먼저 넣어야 해요. Claude 대화의 안내를 봐 주세요.")
+        elif not arg:
+            telegram.send_text("1) 아래 링크를 열고 유튜브 채널 계정으로 로그인 → 허용(경고가 나오면 '고급' → '이동')\n"
+                               "2) '사이트에 연결할 수 없음' 화면이 나오면 정상이에요. 그 화면의 주소창 주소 전체를 복사해서\n"
+                               "3) /youtube 복사한주소  처럼 보내 주세요.\n\n" + youtube.auth_url())
+        else:
+            try:
+                youtube.finish_auth(arg)
+                telegram.send_text("✅ 유튜브 연결 완료! 이제 릴스 미리보기의 '▶️ 유튜브 쇼츠 업로드' 버튼으로 바로 올라가요.")
+            except Exception as e:
+                telegram.send_text(f"연결 실패: {e}\n/youtube 로 처음부터 다시 해 주세요.")
         return
     if text.startswith("/igcheck"):
         for ch in CHANNELS.values():

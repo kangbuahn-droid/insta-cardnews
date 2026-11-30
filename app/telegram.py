@@ -54,7 +54,10 @@ def send_review(post_id: int, channel_name: str, images: list[Path], caption: st
     call("sendMediaGroup", files=files, http_timeout=120, chat_id=chat_id(), media=json.dumps(media))
     if video:
         call("sendVideo", files={"video": (video.name, video.read_bytes(), "video/mp4")}, http_timeout=180,
-             chat_id=chat_id(), caption=f"릴스 미리보기 {video_note}"[:1000], supports_streaming="true")
+             chat_id=chat_id(), caption=f"릴스·쇼츠 미리보기 {video_note}"[:1000], supports_streaming="true",
+             reply_markup=json.dumps({"inline_keyboard": [[
+                 {"text": "▶️ 유튜브 쇼츠 업로드", "callback_data": f"yt:{post_id}"},
+                 {"text": "📥 쇼츠 파일·제목 받기", "callback_data": f"ytfile:{post_id}"}]]}))
 
     if auto_note:  # 자동 게시 모드: 미리보기 + 취소 버튼
         keyboard = {"inline_keyboard": [
