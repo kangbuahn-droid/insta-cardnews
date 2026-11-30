@@ -207,7 +207,7 @@ def publish_due(now: datetime | None = None) -> None:
             queue = db.by_status("approved", name)
             if queue:
                 publish(queue[0]["id"])
-            else:
+            elif channel.collect_at:  # 직접 요청해서 만드는 채널은 빈 시간대를 알리지 않음
                 _notify(f"[{channel.display_name}] {slot} 게시 시간인데 승인된 글이 없어요. 글을 보내주세요.")
 
 

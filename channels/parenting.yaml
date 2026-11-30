@@ -6,8 +6,8 @@ template: story
 cover_label: 아이 키우는 이야기
 handle: "@your_handle"
 
-collect_at: ["06:30"]
-per_collect: 3
+collect_at: []   # 자동 작성 중지. 텔레그램 /collect 로 요청할 때만 만듦
+per_collect: 1   # /collect 한 번에 1편
 schedule: ["08:00", "12:30", "21:00"]
 review: true
 formats: [carousel, reels]
