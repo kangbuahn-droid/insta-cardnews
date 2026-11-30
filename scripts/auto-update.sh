@@ -20,6 +20,7 @@ git fetch -q origin "$branch" || { echo "$(date) fetch failed"; exit 1; }
 local_rev=$(git rev-parse HEAD); remote_rev=$(git rev-parse "origin/$branch")
 [ "$local_rev" = "$remote_rev" ] && exit 0
 
+echo "$(date) check ok" > "$HOME/insta-auto-update.last" 2>/dev/null
 echo "$(date) update $local_rev -> $remote_rev"
 # 서버에서 직접 고친 파일이 있으면 치워두고(git stash) 받는다. 설정은 .env 에 두면 안전하다.
 if ! git diff --quiet || ! git diff --cached --quiet; then
@@ -30,7 +31,8 @@ if ! git merge -q --ff-only "origin/$branch"; then
   exit 1
 fi
 summary=$(git log --format='- %s' "$local_rev..$remote_rev" | head -5)
-git log -1 --format='%cd %s' --date=format:'%m/%d %H:%M' > data/version.txt
+ver=$(git log -1 --format='%cd %s' --date=format:'%m/%d %H:%M')
+echo "$ver" > data/version.txt 2>/dev/null || echo "$ver" | sudo tee data/version.txt >/dev/null
 if docker_cmd compose up -d --build --force-recreate >/tmp/insta-cardnews-build.log 2>&1; then
   notify "🔄 새 기능이 적용됐어요
 $summary"

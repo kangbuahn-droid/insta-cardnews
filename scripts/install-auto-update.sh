@@ -27,14 +27,19 @@ if ! grep -qE '^CARD_HANDLE=.+' .env 2>/dev/null; then
 fi
 
 # cron 등록(중복 방지)
-line="*/5 * * * * $DIR/scripts/auto-update.sh >> $DIR/data/auto-update.log 2>&1"
-mkdir -p data
+# 기록은 홈 폴더에 남긴다(data/ 는 도커가 관리자 권한으로 만들어 쓰기가 막힐 수 있고, 그러면 cron 이 아예 실행되지 않는다)
+LOG="$HOME/insta-auto-update.log"
+line="*/5 * * * * /bin/bash $DIR/scripts/auto-update.sh >> $LOG 2>&1"
+mkdir -p data 2>/dev/null || sudo mkdir -p data
+sudo chown -R "$(id -u):$(id -g)" data 2>/dev/null || true
+sudo systemctl enable --now cron >/dev/null 2>&1 || true
 ( crontab -l 2>/dev/null | grep -v 'scripts/auto-update.sh' ; echo "$line" ) | crontab -
 echo "Auto update is ON (checks GitHub every 5 minutes)."
 
 # 지금 바로 한 번 적용
 git stash push -q -m "before auto-update setup" 2>/dev/null || true
 git pull -q --ff-only || true
-git log -1 --format='%cd %s' --date=format:'%m/%d %H:%M' > data/version.txt
+git log -1 --format='%cd %s' --date=format:'%m/%d %H:%M' > data/version.txt 2>/dev/null || true
 if docker info >/dev/null 2>&1; then docker compose up -d --build --force-recreate; else sudo docker compose up -d --build --force-recreate; fi
-echo "DONE. From now on, code updates are applied automatically."
+echo "Cron check:"; crontab -l | grep auto-update.sh
+echo "DONE. From now on, code updates are applied automatically. Log: $LOG"
