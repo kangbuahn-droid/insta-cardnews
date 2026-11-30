@@ -24,6 +24,13 @@ def resolve_host(token: str, user_id: str) -> tuple[str | None, str]:
     if token in _host_cache:
         return _host_cache[token], ""
     fixed = (env("IG_GRAPH_HOST") or "auto").strip()
+    # 토큰 모양으로 바로 판별: EAA… = 페이스북 로그인 방식(graph.facebook.com), IG… = 인스타 로그인 방식
+    # (한도에 걸린 순간 확인 호출이 실패해서 엉뚱한 주소로 보내던 문제 방지)
+    if fixed in ("", "auto"):
+        guess = "graph.facebook.com" if token.startswith("EAA") else "graph.instagram.com" if token.startswith("IG") else None
+        if guess:
+            _host_cache[token] = guess
+            return guess, ""
     hosts = HOSTS if fixed in ("", "auto") else [fixed] + [h for h in HOSTS if h != fixed]
     last_err = ""
     for host in hosts:
@@ -68,7 +75,9 @@ def _token(channel: Channel) -> str:
 
 
 def _call(method: str, path: str, token: str, **params) -> dict:
-    host = _host_cache.get(token) or resolve_host(token, env("IG_USER_ID", "me"))[0] or HOSTS[0]
+    host = _host_cache.get(token) or resolve_host(token, env("IG_USER_ID", "me"))[0]
+    if not host:
+        raise InstagramError("인스타 토큰이 어느 주소에서도 통하지 않아요. /igcheck 로 확인해 주세요.")
     params["access_token"] = token
     with httpx.Client(timeout=60) as client:
         r = client.request(method, f"https://{host}/{VERSION}/{path}", params=params if method == "GET" else None,
