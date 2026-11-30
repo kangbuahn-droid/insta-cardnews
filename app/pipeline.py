@@ -179,6 +179,7 @@ def prepare_new() -> None:
 def publish(post_id: int) -> None:
     row = db.get(post_id)
     channel = CHANNELS[row["channel"]]
+    _yt_enqueue(post_id)  # 유튜브 쇼츠도 같은 시간에 올린다(인스타가 막혀도 유튜브는 따로 진행)
     try:
         script = json.loads(row["script"])
         urls = json.loads(row["image_urls"]) if row["image_urls"] else None
@@ -232,7 +233,64 @@ def publish_due(now: datetime | None = None) -> None:
                 _notify(f"[{channel.display_name}] {slot} 게시 시간인데 승인된 글이 없어요. 글을 보내주세요.")
 
 
+# ---------- 유튜브 쇼츠 자동 게시 ----------
+_yt_lock = threading.Lock()
+
+
+def yt_auto() -> bool:
+    return youtube.connected() and (db.kv_get("yt_auto") or os.getenv("YT_AUTO", "on")).lower() != "off"
+
+
+def _yt_queue() -> list[int]:
+    return [int(x) for x in (db.kv_get("yt_queue") or "").split(",") if x.isdigit()]
+
+
+def _yt_enqueue(post_id: int) -> None:
+    row = db.get(post_id)
+    if not yt_auto() or not row or not row["video"] or row["youtube_url"]:
+        return
+    q = _yt_queue()
+    if post_id not in q:
+        db.kv_set("yt_queue", ",".join(map(str, q + [post_id])))
+
+
+def youtube_due() -> None:
+    """대기열의 쇼츠를 하나씩 올린다. 실패하면 1시간 뒤 다시(최대 3번)."""
+    q = _yt_queue()
+    if not q or not yt_auto() or _yt_lock.locked():
+        return
+    pid = q[0]
+    wait = db.kv_get(f"yt_wait:{pid}")
+    if wait and wait > db.now():
+        return
+
+    def job():
+        with _yt_lock:
+            row = db.get(pid)
+            rest = ",".join(map(str, [x for x in _yt_queue() if x != pid]))
+            if not row or row["youtube_url"] or not row["video"] or not Path(row["video"]).exists():
+                db.kv_set("yt_queue", rest)
+                return
+            try:
+                url = youtube.upload(Path(row["video"]), youtube.shorts_meta(json.loads(row["script"])))
+                db.update(pid, youtube_url=url)
+                db.kv_set("yt_queue", rest)
+                _notify(f"#{pid} 유튜브 쇼츠 자동 게시 완료 ▶️ {url}")
+            except Exception as e:
+                tries = int(db.kv_get(f"yt_tries:{pid}") or 0) + 1
+                db.kv_set(f"yt_tries:{pid}", str(tries))
+                if tries >= 3:
+                    db.kv_set("yt_queue", rest)
+                    _notify(f"#{pid} 유튜브 쇼츠 자동 게시를 3번 실패해서 멈췄어요: {e}\n"
+                            "미리보기의 '▶️ 유튜브 쇼츠 업로드' 버튼으로 다시 올릴 수 있어요.")
+                else:
+                    db.kv_set(f"yt_wait:{pid}", (datetime.now() + timedelta(hours=1)).isoformat(timespec="seconds"))
+                    _notify(f"#{pid} 유튜브 쇼츠 업로드 실패, 1시간 뒤 다시 할게요: {e}")
+    threading.Thread(target=job, daemon=True).start()
+
+
 def performance_due() -> None:
+    youtube_due()
     try:
         maintenance.daily_due(CHANNELS, _notify)  # 하루 한 번: 상태 알림·파일 정리·백업
     except Exception as e:
@@ -384,7 +442,7 @@ def _handle_message(msg: dict) -> None:
     if text.startswith("/start") or text.startswith("/help"):
         telegram.send_text(
             "블라인드 글을 그대로 붙여넣어 보내주세요.\n첫 줄 = 제목, 본문, 그리고 '---' 아래에 댓글을 한 줄씩.\n"
-            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/health 서버 상태·저장공간\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기"
+            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/ytauto on·off 유튜브 쇼츠 자동 게시\n/health 서버 상태·저장공간\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기"
         )
         return
     if text.startswith("/collect"):
@@ -431,7 +489,8 @@ def _handle_message(msg: dict) -> None:
         else:
             try:
                 youtube.finish_auth(arg)
-                telegram.send_text("✅ 유튜브 연결 완료! 이제 릴스 미리보기의 '▶️ 유튜브 쇼츠 업로드' 버튼으로 바로 올라가요.")
+                telegram.send_text("✅ 유튜브 연결 완료! 이제 인스타 게시 시간에 쇼츠도 자동으로 올라가요(끄기 /ytauto off).\n"
+                                   "구글 감사 전에는 올린 영상이 '비공개'로 잠겨요. 감사 신청은 Claude 대화의 안내를 봐 주세요.")
             except Exception as e:
                 telegram.send_text(f"연결 실패: {e}\n/youtube 로 처음부터 다시 해 주세요.")
         return
@@ -471,6 +530,13 @@ def _handle_message(msg: dict) -> None:
                 voice_sample(latest)
             else:
                 telegram.send_text("사용법: /voice 글번호 (그 글의 릴스에 목소리를 입힌 샘플을 보내드려요)")
+        return
+    if text.startswith("/ytauto"):
+        parts = text.split()
+        if len(parts) > 1 and parts[1].lower() in ("on", "off"):
+            db.kv_set("yt_auto", parts[1].lower())
+        state = "켜짐" if yt_auto() else ("꺼짐" if youtube.connected() else "꺼짐(유튜브 연결 전)")
+        telegram.send_text(f"유튜브 쇼츠 자동 게시: {state}\n인스타 게시 시간에 쇼츠도 같이 올라가요. 끄기 /ytauto off · 켜기 /ytauto on")
         return
     if text.startswith("/health"):
         telegram.send_text(maintenance.status_text(CHANNELS))
