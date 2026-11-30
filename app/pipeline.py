@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import voice, youtube, collector, db, images as imagegen, ingest, instagram, performance, planner, reels, renderer, storage, telegram, writer
+from . import maintenance, voice, youtube, collector, db, images as imagegen, ingest, instagram, performance, planner, reels, renderer, storage, telegram, writer
 from .config import DATA_DIR, TZ, Channel, load_channels
 
 CHANNELS: dict[str, Channel] = load_channels()
@@ -233,6 +233,11 @@ def publish_due(now: datetime | None = None) -> None:
 
 
 def performance_due() -> None:
+    try:
+        maintenance.daily_due(CHANNELS, _notify)  # 하루 한 번: 상태 알림·파일 정리·백업
+    except Exception as e:
+        traceback.print_exc()
+        _notify(f"매일 점검 중 오류: {e}")
     performance.weekly_due(CHANNELS, _notify)
     # 호출 한도로 미뤄 둔 게시가 있으면, 한도가 풀린 뒤 자동 재시도
     pid = db.kv_get("retry_post")
@@ -378,7 +383,7 @@ def _handle_message(msg: dict) -> None:
     if text.startswith("/start") or text.startswith("/help"):
         telegram.send_text(
             "블라인드 글을 그대로 붙여넣어 보내주세요.\n첫 줄 = 제목, 본문, 그리고 '---' 아래에 댓글을 한 줄씩.\n"
-            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기"
+            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/health 서버 상태·저장공간\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기"
         )
         return
     if text.startswith("/collect"):
@@ -465,6 +470,9 @@ def _handle_message(msg: dict) -> None:
                 voice_sample(latest)
             else:
                 telegram.send_text("사용법: /voice 글번호 (그 글의 릴스에 목소리를 입힌 샘플을 보내드려요)")
+        return
+    if text.startswith("/health"):
+        telegram.send_text(maintenance.status_text(CHANNELS))
         return
     if text.startswith("/retry"):
         parts = text.split()
