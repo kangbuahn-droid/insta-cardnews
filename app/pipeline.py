@@ -187,7 +187,15 @@ def prepare_new() -> None:
 _publish_lock = threading.Lock()  # 같은 글이 두 번 올라가지 않게 게시는 한 번에 하나씩
 
 
+def posting_paused() -> bool:
+    """게시 전체 멈춤. 기본은 멈춤(2026-12-01 사용자 요청). /resume 으로 다시 켠다."""
+    return (db.kv_get("posting_paused") or "1") == "1"
+
+
 def publish(post_id: int) -> None:
+    if posting_paused():
+        _notify(f"#{post_id} 게시는 지금 멈춰 있어서 올리지 않았어요. 다시 켜려면 /resume")
+        return
     with _publish_lock:
         _publish(post_id)
 
@@ -239,7 +247,7 @@ def publish_due(now: datetime | None = None) -> None:
             if not (slot_time <= now < slot_time + timedelta(minutes=15)):
                 continue
             key = f"slot:{name}:{slot_time.date()}:{slot}"
-            if db.kv_get(key) or instagram.rate_limited_now():
+            if db.kv_get(key) or instagram.rate_limited_now() or posting_paused():
                 continue
             db.kv_set(key, "1")
             queue = db.by_status("approved", name)
@@ -273,7 +281,7 @@ def _yt_enqueue(post_id: int) -> None:
 def youtube_due() -> None:
     """대기열의 쇼츠를 하나씩 올린다. 실패하면 1시간 뒤 다시(최대 3번)."""
     q = _yt_queue()
-    if not q or not yt_auto() or _yt_lock.locked():
+    if not q or not yt_auto() or _yt_lock.locked() or posting_paused():
         return
     pid = q[0]
     wait = db.kv_get(f"yt_wait:{pid}")
@@ -315,7 +323,7 @@ def performance_due() -> None:
     performance.weekly_due(CHANNELS, _notify)
     # 호출 한도로 미뤄 둔 게시가 있으면, 한도가 풀린 뒤 자동 재시도
     pid = db.kv_get("retry_post")
-    if pid and not instagram.rate_limited_now():
+    if pid and not instagram.rate_limited_now() and not posting_paused():
         db.kv_set("retry_post", "")
         row = db.get(int(pid)) if pid.isdigit() else None
         if row and row["status"] == "approved":
@@ -467,7 +475,7 @@ def _handle_message(msg: dict) -> None:
     if text.startswith("/start") or text.startswith("/help"):
         telegram.send_text(
             "블라인드 글을 그대로 붙여넣어 보내주세요.\n첫 줄 = 제목, 본문, 그리고 '---' 아래에 댓글을 한 줄씩.\n"
-            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/ytauto on·off 유튜브 쇼츠 자동 게시\n/health 서버 상태·저장공간\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기\n/voicepin 글번호 마음에 든 목소리 배역 고정"
+            f"채널 지정: 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})\n/collect 새 콘텐츠 바로 만들기\n/tip 주제 원하는 주제로 하나 만들기\n/auto on·off 자동 게시 켜기·끄기\n/version 적용된 버전 확인\n/youtube 유튜브 연결\n/status 대기열 확인\n/report 최근 7일 성과(/report 30 처럼 기간 지정)\n/ytauto on·off 유튜브 쇼츠 자동 게시\n/pause · /resume 게시 전체 멈추기·다시 켜기\n/health 서버 상태·저장공간\n/voice 글번호 릴스에 등장인물 목소리 입힌 샘플 받기\n/voicepin 글번호 마음에 든 목소리 배역 고정"
         )
         return
     if text.startswith("/collect"):
@@ -562,6 +570,15 @@ def _handle_message(msg: dict) -> None:
             db.kv_set("yt_auto", parts[1].lower())
         state = "켜짐" if yt_auto() else ("꺼짐" if youtube.connected() else "꺼짐(유튜브 연결 전)")
         telegram.send_text(f"유튜브 쇼츠 자동 게시: {state}\n인스타 게시 시간에 쇼츠도 같이 올라가요. 끄기 /ytauto off · 켜기 /ytauto on")
+        return
+    if text.startswith("/pause") or text.startswith("/stop"):
+        db.kv_set("posting_paused", "1")
+        db.kv_set("retry_post", "")
+        telegram.send_text("⏸ 인스타·유튜브 게시를 모두 멈췄어요(예약·재시도 포함). 다시 켜려면 /resume")
+        return
+    if text.startswith("/resume"):
+        db.kv_set("posting_paused", "0")
+        telegram.send_text("▶️ 게시를 다시 켰어요. 예약된 글은 게시 시간에 올라가요. 멈추려면 /pause")
         return
     if text.startswith("/voicepin"):
         parts = text.split()
