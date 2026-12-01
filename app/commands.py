@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import db, ingest, instagram, maintenance, performance, planner, posting, telegram, voice, youtube
+from . import db, ingest, instagram, maintenance, market, performance, planner, posting, telegram, voice, youtube
 from .common import CHANNELS, background
 from .config import DATA_DIR
 from .pipeline import prepare, prepare_new, run_collect, voice_sample
@@ -81,7 +81,8 @@ def _post_id_arg(text: str) -> int | None:
 def cmd_help(text: str) -> None:
     lines = [
         "📌 쓰는 법",
-        "/collect 새 이야기 1편 만들기 (3~10분, 완성되면 사진·영상·캡션이 와요)",
+        "/stock 오늘의 미국 증시 마감 시황 카드 만들기 (stockzone 최신 시황글)",
+        "/collect 새 육아 이야기 1편 만들기 (3~10분, 완성되면 사진·영상·캡션이 와요)",
         "/tip 주제 원하는 주제로 1편 만들기 (예: /tip 첫 등원날 아빠의 눈물)",
         "이야기 재료를 길게 써서 보내도 그걸로 만들어요 (첫 줄 = 제목)",
         "",
@@ -106,7 +107,23 @@ def cmd_help(text: str) -> None:
 
 
 def _collect_channels() -> list[str]:
-    return [n for n, c in CHANNELS.items() if c.sources or c.topics]
+    """/collect 대상(시황 채널은 /stock 으로 따로)."""
+    return [n for n, c in CHANNELS.items() if (c.sources or c.topics) and not market.is_market(c)]
+
+
+def cmd_stock(text: str) -> None:
+    name = next((n for n, c in CHANNELS.items() if market.is_market(c)), None)
+    if not name:
+        telegram.send_text("주식 시황 채널이 꺼져 있어요(channels/market.yaml 의 enabled).")
+        return
+
+    def job():
+        run_collect(CHANNELS[name])
+        prepare_new()
+    if background("시황 카드 만들기", job):
+        telegram.send_text("📈 최신 미국 증시 마감 시황을 가져와서 카드를 만들고 있어요 (3~8분)")
+    else:
+        telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
 
 
 def cmd_collect(text: str) -> None:
@@ -279,7 +296,7 @@ def cmd_ytauto(text: str) -> None:
 
 COMMANDS = {
     "/start": cmd_help, "/help": cmd_help,
-    "/collect": cmd_collect, "/tip": cmd_tip,
+    "/collect": cmd_collect, "/tip": cmd_tip, "/stock": cmd_stock, "/market": cmd_stock, "/시황": cmd_stock,
     "/status": cmd_status, "/health": cmd_health, "/version": cmd_version, "/report": cmd_report,
     "/igcheck": cmd_igcheck, "/whereami": cmd_whereami,
     "/voice": cmd_voice, "/voicepin": cmd_voicepin,
@@ -324,6 +341,12 @@ def _handle_message(msg: dict) -> None:
             "이 대화에 키를 보내면 안 돼요. 방금 메시지는 길게 눌러 삭제하고, 노출된 키는 재발급하는 걸 권해요."
         )
         return
+    if text.replace(" ", "") in ("시황", "주식", "주식시황", "증시"):  # 명령어를 잊어도 되게
+        cmd_stock(text)
+        return
+    if text.replace(" ", "") in ("육아", "육아썰", "육아글"):
+        cmd_collect("/collect")
+        return
     if len(text) < 80:
         telegram.send_text("글이 너무 짧아요. 제목과 본문을 함께 보내주세요. (/help)")
         return
@@ -332,7 +355,8 @@ def _handle_message(msg: dict) -> None:
 
 def _accept_story(text: str) -> None:
     """붙여넣은 글을 새 글로 접수하고 바로 만든다."""
-    channel = next((n for n, c in CHANNELS.items() if not c.sources and not c.topics), next(iter(CHANNELS)))
+    story = [n for n, c in CHANNELS.items() if not market.is_market(c)] or list(CHANNELS)
+    channel = next((n for n in story if not CHANNELS[n].sources and not CHANNELS[n].topics), story[0])
     first, _, rest = text.partition("\n")
     if first.startswith("#") and first[1:].strip() in CHANNELS:
         channel, text = first[1:].strip(), rest

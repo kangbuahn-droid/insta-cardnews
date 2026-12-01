@@ -1,0 +1,13 @@
+{"slides":[
+{"type":"cover","title":"*반도체*가 끌어올린 11월 마지막 날","body":"소비 호조·AI 신용불안 완화에 나스닥 1.45%↑","prompt":"","image_mode":"illustration","image":"Manhattan financial district skyline glowing at dusk, warm golden city lights reflecting on glass towers"},
+{"type":"content","title":"오늘 시장 한눈에","body":"금리는 올랐지만 아시아 증시 강세에 *상승 출발*\n메모리 반도체가 앞장서며 투자심리 개선\n월말 수급까지 더해져 3대 지수 모두 상승 마감","prompt":"","image_mode":"illustration","image":"Trading floor at night with blurred glowing monitors, deep blue tones"},
+{"type":"content","title":"블프 소비 호조","body":"블프 온라인 매출 131억 달러, 작년보다 *11%↑*\n경기 둔화 걱정은 줄었지만 금리 상승 요인도\n다만 할인·후불결제 덕분, 월마트는 약세","prompt":"","image_mode":"illustration","image":"Shopping bags and a crowded shopping mall at night with warm lights, shallow depth of field"},
+{"type":"content","title":"반도체 강세","body":"모건스탠리 \"AI 수요는 여전히 *견조*\"\n최선호주를 엔비디아→브로드컴(+3.83%)으로 변경\n마이크론 +6.73%, 샌디스크 +5.24%","prompt":"","image_mode":"illustration","image":"Close-up of a glowing semiconductor wafer in a dark clean room, blue and gold reflections"},
+{"type":"content","title":"AI 신용불안 완화","body":"코어위브 43억 달러 대출에 *초과 청약*\n메타 장기계약·GPU 담보로 자금 조달 숨통\n코어위브 +8.63%, AI 투자 위축 우려 덜어","prompt":"","image_mode":"illustration","image":"Rows of server racks in a dark data center with glowing green and blue lights"},
+{"type":"content","title":"앞으로 볼 것","body":"월말 효과가 끝나도 *매수세*가 이어질지\n젠슨 황 의회 청문회 이후 변동성\n고용보고서·사이버먼데이 매출 결과","prompt":"","image_mode":"illustration","image":"US Capitol building at dawn under dramatic clouds"},
+{"type":"outro","title":"오늘 여러분이 지켜본 *종목*은?","body":"댓글로 알려주세요 · 내일 아침에 다시 정리해 드릴게요","prompt":"","image_mode":"illustration","image":"A cup of coffee next to a newspaper on a desk at sunrise, cozy warm light"}],
+"caption":"11월 마지막 거래일, 미국 증시는 반도체가 앞장서며 3대 지수 모두 올랐어요. 연휴 소비 호조와 AI 신용불안 완화, 월말 수급이 함께 힘을 보탰어요.\n오늘의 키워드: 블프 소비 · 반도체 · AI 신용 · 월말 수급\n여러분은 오늘 시장 어떻게 보셨나요?",
+"characters":"","mood":"upbeat","keyword":"CHIPS","emoji":"📈","hook":"나스닥 1.45%↑ 이유 📈",
+"hashtags":["#반도체","#엔비디아","#브로드컴"],
+"date":"2026-11-30 (월)",
+"indices":[{"name":"DOW","pct":"+0.10%","dir":"up"},{"name":"NASDAQ","pct":"+1.45%","dir":"up"},{"name":"S&P500","pct":"+0.65%","dir":"up"},{"name":"RUT","pct":"+0.04%","dir":"up"}]}

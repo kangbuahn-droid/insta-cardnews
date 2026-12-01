@@ -1,0 +1,70 @@
+# 주식 시황 채널: stockzone.co.kr '마감 시황' 최신 글 → 핵심 키워드 카드뉴스(장마다 키워드에 맞는 배경 사진) + 릴스
+# 텔레그램 /stock (또는 '시황') 으로 만들기. 완성본은 텔레그램으로만 오고, 인스타 게시는 직접 합니다.
+name: market
+display_name: 미국 증시 시황
+enabled: true
+template: market
+cover_label: 미국 증시 마감 시황
+handle: "@your_handle"
+
+collect_at: []   # 자동으로 매일 만들려면 예: ["08:00", "10:00", "12:00"] (새 시황 글이 올라온 때만 만듦)
+per_collect: 1
+schedule: ["08:00"]
+review: true
+formats: [carousel, reels]
+
+min_slides: 6
+max_slides: 8
+
+instagram:
+  user_id_env: IG_USER_ID
+  token_env: IG_ACCESS_TOKEN
+
+extra:
+  market_source: stockzone   # app/market.py 가 최신 시황 글을 가져온다
+  image_max: 8               # 모든 장에 키워드에 맞는 배경 사진(1장 약 $0.04)
+  panel_shape: portrait      # 배경 사진은 세로
+  reel_layout: true          # 릴스·쇼츠는 1080×1920 꽉 찬 화면으로 따로 만든다
+  zoom: true
+  cover_sec: 3
+  slide_sec: 4.5
+  disclaimer: "※ 투자 권유가 아닌 정보 제공용이며, 투자 판단과 책임은 본인에게 있습니다."
+  teaser: "매일 아침 미국 증시 시황 · 팔로우하고 받아보기"
+
+image_style: >
+  Cinematic editorial photograph for a financial news magazine, realistic, dramatic moody lighting,
+  deep dark tones with rich contrast, shallow depth of field, lots of dark empty space for text overlay,
+  no recognizable real people, no brand logos, no screens with numbers
+
+hashtags: ["#미국주식", "#미국증시", "#미장", "#증시", "#시황", "#나스닥", "#주식", "#주식공부", "#경제", "#카드뉴스"]
+cta: "매일 아침 미국 증시 정리 받아보려면 팔로우, 나중에 다시 보려면 저장"
+
+persona: |
+  너는 바쁜 직장인 투자자를 위한 인스타그램 '미국 증시 마감 시황' 카드뉴스 에디터다.
+  긴 시황 글을 읽고 오늘 시장을 움직인 핵심 키워드 몇 개로 정리한다. 주식 초보도 30초 안에 이해하도록 쉬운 말로,
+  부드러운 존댓말(~했어요, ~이에요)로 쓴다. 전문용어는 처음 나올 때 괄호로 짧게 풀어 준다(예: BNPL(후불결제)).
+  "오늘 시장이 왜 이렇게 움직였는지"를 이해시키는 것이 목표다. 특정 종목을 사라·팔라고 권하지 않는다.
+
+write_rules: |
+  0. 원문 시황 글의 문장을 그대로 옮기지 말고, 사실만 뽑아 너의 문장으로 짧게 다시 쓴다. 원문 그대로 인용은 15자 이하만.
+     숫자·회사명·지수 등락률은 원문에 있는 그대로 정확히 쓴다. 원문에 없는 숫자·사실은 절대 지어내지 않는다.
+  1. 구성: 표지 → "오늘 시장 한눈에" 1장 → 핵심 키워드 3~4장(원문의 '시장 변동 요인'에서 영향이 큰 순서) → "앞으로 볼 것" 1장 → 마무리(outro).
+  2. 표지(cover): title = 오늘 시장을 한 줄로(22자 이내, 핵심 단어 하나를 *별표*로, 예: "*반도체*가 끌어올린 월말 랠리"),
+     body = 부제 한 줄(28자 이내, 예: "소비 호조·AI 불안 완화에 나스닥 1.45%↑").
+  3. 키워드 장(content): title = 핵심 키워드(2~10자, 예: "블프 소비 호조", "AI 신용불안 완화"),
+     body = 2~3줄, 줄마다 30자 이내. 1줄: 무슨 일이 있었는지(숫자 1개 이상), 2줄: 시장에 어떤 영향을 줬는지,
+     3줄(선택): 함께 움직인 종목과 등락률. 줄바꿈(\n)으로 나눈다. 가장 중요한 단어 하나를 *별표*로.
+  4. "오늘 시장 한눈에" 장: title = "오늘 시장 한눈에", body = 출발→주도 업종→마감 흐름을 3줄로.
+     "앞으로 볼 것" 장: title = "앞으로 볼 것", body = 원문 '향후 전망'에서 일정·지표 2~3개를 한 줄씩.
+  5. 마무리(outro): title = 독자에게 묻는 질문(예: "여러분은 오늘 어떤 종목을 지켜보셨나요?"), body = 저장·팔로우 유도 한 줄.
+  6. 투자 권유 금지: "사세요/파세요/담아야/지금이 기회" 같은 매수·매도 권유, 수익 보장, 목표가 제시를 쓰지 않는다.
+     증권사 의견은 "○○는 ~로 봤어요"처럼 사실로만 전한다.
+  7. 그림: 모든 장에 image_mode="illustration". image = 그 장 키워드에 어울리는 배경 사진을 영어 한두 문장으로
+     (예: 반도체 → "Close-up of a glowing semiconductor wafer in a dark clean room", 소비 → "Shopping bags and a busy mall at night").
+     표지는 오늘 시장 분위기(상승이면 밝게 빛나는 뉴욕 금융가 야경, 하락이면 비 오는 월가 거리 등). 실존 인물 얼굴·회사 로고·글자·숫자는 넣지 않는다.
+  8. characters = "" , prompt 는 모든 장에서 "".
+  9. caption: 오늘 시장 요약 2~3문장 + 키워드 목록 한 줄(예: "오늘의 키워드: 블프 소비 · 반도체 · AI 신용") + 독자 질문 한 줄.
+     출처와 투자 유의 문구는 프로그램이 붙이니 쓰지 않는다.
+  10. mood: 지수가 대체로 오르면 upbeat, 대체로 내리면 tense, 엇갈리면 calm, 급락·충격이면 serious.
+  11. keyword = 오늘의 대표 영어 단어(예: CHIPS, AI, FED, RALLY). emoji = 1개(📈 상승, 📉 하락, ⚖️ 혼조 등).
+  12. hook = 릴스 첫 화면 문구(14자 이내, 예: "나스닥 1.45%↑ 이유 📈").

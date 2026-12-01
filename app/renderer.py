@@ -85,6 +85,9 @@ def render_html(channel: Channel, script: dict, reel: bool = False) -> list[str]
                 reel=reel,
                 hook=(script.get("hook") or "").strip() or HOOKS.get(script.get("mood", "calm"), ""),
                 teaser=channel.extra.get("teaser", "다음 이야기도 곧 올라와요 · 팔로우하고 먼저 보기"),
+                indices=script.get("indices") or [],
+                date=script.get("date", ""),
+                disclaimer=channel.extra.get("disclaimer", ""),
             )
         )
     return pages

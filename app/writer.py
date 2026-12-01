@@ -97,6 +97,11 @@ def write_script(channel: Channel, source: dict, feedback: str | None = None) ->
     script["emoji"] = script.get("emoji", "")[:4]
     if source.get("source_name") and "출처" not in script["caption"]:
         script["caption"] = script["caption"].rstrip() + f"\n\n출처: {source['source_name']}"
+    disclaimer = (channel.extra.get("disclaimer") or "").strip()
+    if disclaimer and disclaimer not in script["caption"]:
+        script["caption"] = script["caption"].rstrip() + "\n" + disclaimer
+    if source.get("indices") is not None:  # 시황: 지수 숫자는 AI 가 아니라 원문 그대로 카드에 넣는다
+        script["indices"], script["date"] = source["indices"], source.get("date", "")
     return script
 
 

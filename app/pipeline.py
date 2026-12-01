@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import (collector, db, images as imagegen, ingest, maintenance, performance, planner, posting, reels,
+from . import (collector, db, images as imagegen, ingest, maintenance, market, performance, planner, posting, reels,
                renderer, telegram, voice, writer, youtube)
 from .common import CHANNELS, background, notify, work_lock
 from .config import TZ, Channel
@@ -106,10 +106,15 @@ def voice_sample(post_id: int) -> None:
 
 # ---------- 주제 기획·수집 ----------
 
-def run_collect(channel: Channel, k: int | None = None) -> None:
-    """RSS 소스가 있는 채널은 기사 수집, 아니면 AI가 주제 기획. 새 글은 DB 에 'new' 로 들어간다."""
+def run_collect(channel: Channel, k: int | None = None, quiet_if_none: bool = False) -> None:
+    """시황 채널은 최신 시황 글, RSS 소스가 있는 채널은 기사 수집, 아니면 AI가 주제 기획. 새 글은 DB 에 'new' 로 들어간다.
+    quiet_if_none: 새 글이 없으면 알리지 않는다(자동 수집 때 같은 시황을 여러 번 확인하므로)."""
     try:
-        if channel.sources:
+        if market.is_market(channel):
+            ids, warnings = market.collect(channel, k)
+            if not ids and quiet_if_none:
+                return
+        elif channel.sources:
             ids, warnings = collector.collect(channel, k)
         else:
             ids, warnings = planner.plan(channel, k)
@@ -117,8 +122,8 @@ def run_collect(channel: Channel, k: int | None = None) -> None:
         traceback.print_exc()
         notify(f"[{channel.display_name}] 자동 수집 실패: {e}")
         return
-    what = "기사" if channel.sources else "주제"
-    msg = f"[{channel.display_name}] {what} {len(ids)}개 준비, 카드 만드는 중"
+    what = "시황 글" if market.is_market(channel) else ("기사" if channel.sources else "주제")
+    msg = f"[{channel.display_name}] {what} {len(ids)}개 준비, 카드 만드는 중" if ids else f"[{channel.display_name}] 새로 만들 {what} 없음"
     if warnings:
         msg += "\n" + "\n".join(f"- {w}" for w in warnings[:5])
     notify(msg)
@@ -127,8 +132,8 @@ def run_collect(channel: Channel, k: int | None = None) -> None:
 def collect_due(now: datetime | None = None) -> None:
     now = now or datetime.now(ZoneInfo(TZ))
     for channel in CHANNELS.values():
-        if (channel.sources or channel.topics) and collector.due(channel, now):
-            run_collect(channel)
+        if (channel.sources or channel.topics or market.is_market(channel)) and collector.due(channel, now):
+            run_collect(channel, quiet_if_none=market.is_market(channel))
 
 
 def prepare_new() -> None:

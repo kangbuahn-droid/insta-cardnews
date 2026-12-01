@@ -19,11 +19,12 @@ def test_all_modules_import():
         importlib.import_module(f"app.{m.name}")
 
 
-def test_parenting_channel_loaded():
+def test_channels_loaded():
     from app.common import CHANNELS
-    assert list(CHANNELS) == ["parenting"]
+    assert sorted(CHANNELS) == ["market", "parenting"]
     ch = CHANNELS["parenting"]
     assert ch.template == "story" and "reels" in ch.formats and ch.topics
+    assert CHANNELS["market"].template == "market" and CHANNELS["market"].extra["disclaimer"]
 
 
 @pytest.fixture
@@ -171,3 +172,70 @@ def test_writer_uses_review_and_normalizes(monkeypatch):
     out = writer.write_script(CHANNELS["parenting"], {"title": "t", "body": "b"})
     assert out["review_fixes"] == ["x"] and "#육아" in out["hashtags"]
     assert "[작성 규칙]" in seen[0]["system"]
+
+
+# ---------- 주식 시황 ----------
+
+FIX = ROOT / "tests" / "fixtures"
+
+
+def test_stockzone_parse():
+    from app import market
+    assert market.latest_url((FIX / "stockzone_list.html").read_text(encoding="utf-8")).endswith("/briefing/116")
+    d = market.parse_briefing((FIX / "stockzone_briefing.html").read_text(encoding="utf-8"))
+    assert d["date"] == "2026-11-30 (월)" and "반도체" in d["title"]
+    assert d["indices"] == [{"name": "DOW", "pct": "+0.10%", "dir": "up"}, {"name": "NASDAQ", "pct": "+1.45%", "dir": "up"},
+                            {"name": "S&P500", "pct": "-0.65%", "dir": "down"}]
+    heads = [s["head"] for s in d["sections"]]
+    assert heads == ["증시 동향", "1. 연말 소비 호조", "향후 전망"]
+    assert d["sections"][1]["lines"] == ["온라인 매출은 전년 대비 10.4% 증가."]
+    src = market.to_source(d, "https://www.stockzone.co.kr/briefing/116")
+    assert "[1. 연말 소비 호조]" in src["body"] and "NASDAQ +1.45%" in src["body"]
+
+
+def test_stock_command_routes_to_market(sent, monkeypatch):
+    called = []
+    monkeypatch.setattr(commands, "background", lambda name, fn: called.append(name) or True)
+    commands._handle_message({"text": "/stock"})
+    commands._handle_message({"text": "시황"})
+    commands._handle_message({"text": "/collect"})
+    assert called == ["시황 카드 만들기", "시황 카드 만들기", "콘텐츠 만들기"]
+    assert "[육아 공감썰]" in texts(sent)
+    commands._handle_message({"text": "/help"})
+    assert "/stock" in texts(sent)
+
+
+def test_market_collect_skips_seen(monkeypatch):
+    from app import market
+    from app.common import CHANNELS
+    pages = {market.LIST_URL: (FIX / "stockzone_list.html").read_text(encoding="utf-8"),
+             market.BASE + "/briefing/116": (FIX / "stockzone_briefing.html").read_text(encoding="utf-8")}
+    monkeypatch.setattr(market, "_get", lambda url: pages[url])
+    ids, _ = market.collect(CHANNELS["market"])
+    assert len(ids) == 1
+    ids2, warn = market.collect(CHANNELS["market"])
+    assert ids2 == [] and "새 시황" in warn[0]
+
+
+def test_writer_adds_indices_and_disclaimer(monkeypatch):
+    from app import writer
+    from app.common import CHANNELS
+    script = json.loads((ROOT / "examples" / "sample_market.json").read_text(encoding="utf-8"))
+    for k in ("date", "indices"):
+        script.pop(k)
+    _fake_client(monkeypatch, _FakeResponse(json.dumps(script, ensure_ascii=False)), [])
+    monkeypatch.setattr(writer, "review_script", lambda ch, sc: sc)
+    idx = [{"name": "DOW", "pct": "+0.10%", "dir": "up"}]
+    out = writer.write_script(CHANNELS["market"], {"title": "t", "body": "b", "source_name": "stockzone 마감 시황",
+                                                   "indices": idx, "date": "2026-11-30 (월)"})
+    assert out["indices"] == idx and out["date"] == "2026-11-30 (월)"
+    assert "출처: stockzone" in out["caption"] and out["caption"].rstrip().endswith("책임은 본인에게 있습니다.")
+
+
+def test_market_template_renders_html():
+    from app import renderer
+    from app.common import CHANNELS
+    script = json.loads((ROOT / "examples" / "sample_market.json").read_text(encoding="utf-8"))
+    pages = renderer.render_html(CHANNELS["market"], script)
+    assert len(pages) == 7 and "NASDAQ" in pages[0] and "KEYWORD 01" in pages[2] and "투자 권유" in pages[-1]
+    assert "1920px" in renderer.render_html(CHANNELS["market"], script, reel=True)[0]

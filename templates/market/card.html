@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<style>
+  /* 주식 시황 카드: 장마다 키워드에 맞는 배경 사진 + 어두운 그라데이션 + 큰 키워드. 한국식 색: 상승 빨강, 하락 파랑 */
+  :root { --bg:#070B14; --ink:#F5F7FB; --dim:rgba(245,247,251,.66); --pt:#FFC83D; --up:#FF4D5E; --down:#3D8BFF; --fs:1; }
+  .mood-upbeat { --pt:#FFC83D; } .mood-calm { --pt:#7EE0C3; } .mood-tense { --pt:#6FB1FF; } .mood-serious { --pt:#FF8A5B; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { width:1080px; height:{{ 1920 if reel else 1350 }}px; background:var(--bg); }
+  body { font-family:"Pretendard","Noto Sans CJK KR","WenQuanYi Zen Hei",sans-serif; color:var(--ink); word-break:keep-all; overflow-wrap:anywhere; }
+  .frame { position:relative; width:1080px; height:100%; overflow:hidden; background:var(--bg); isolation:isolate; }
+  em { font-style:normal; color:var(--pt); }
+  .emoji { font-family:"Noto Color Emoji","Apple Color Emoji",sans-serif; }
+
+  /* 배경 사진 + 그림자 */
+  .bg { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:-3; }
+  .shade { position:absolute; inset:0; z-index:-2;
+           background:linear-gradient(180deg,rgba(7,11,20,.55) 0%,rgba(7,11,20,.05) 28%,rgba(7,11,20,.35) 50%,rgba(7,11,20,.92) 74%,var(--bg) 100%); }
+  /* 사진이 없을 때: 차트 느낌 배경 */
+  .nobg { position:absolute; inset:0; z-index:-3;
+          background:radial-gradient(circle at 75% 20%,color-mix(in srgb,var(--pt) 30%,transparent),transparent 45%),
+                     radial-gradient(circle at 10% 70%,rgba(61,139,255,.25),transparent 50%),#0A1222; }
+  .nobg::before { content:""; position:absolute; inset:0;
+          background-image:linear-gradient(rgba(255,255,255,.06) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.06) 1px,transparent 1px);
+          background-size:90px 90px; }
+  .nobg svg { position:absolute; left:0; right:0; top:180px; width:100%; height:520px; opacity:.55; }
+
+  .top { position:absolute; left:64px; right:64px; top:56px; display:flex; justify-content:space-between; align-items:center; font-size:28px; font-weight:700; }
+  .badge { background:rgba(0,0,0,.5); border:1.5px solid rgba(255,255,255,.28); padding:10px 22px; border-radius:999px; backdrop-filter:blur(8px); }
+  .count { background:rgba(0,0,0,.5); padding:8px 18px; border-radius:999px; font-size:24px; }
+  .handle { position:absolute; left:0; right:0; bottom:40px; text-align:center; font-size:24px; color:rgba(245,247,251,.45); }
+
+  /* 표지 */
+  .cover .main { position:absolute; left:64px; right:64px; bottom:{{ 360 if reel else 120 }}px; }
+  .cover .date { display:inline-block; font-size:32px; font-weight:800; color:#0A0F1A; background:var(--pt); padding:8px 20px; border-radius:12px; margin-bottom:26px; }
+  .cover h1 { font-size:calc(92px * var(--fs)); line-height:1.18; font-weight:900; letter-spacing:-2.5px; color:#fff;
+              text-shadow:0 6px 28px rgba(0,0,0,.65); }
+  .cover .sub { margin-top:24px; font-size:36px; font-weight:600; color:var(--dim); }
+  .idx { margin-top:40px; display:grid; grid-template-columns:repeat(2,1fr); gap:16px; }
+  .idx div { display:flex; justify-content:space-between; align-items:center; padding:20px 26px; border-radius:20px;
+             background:rgba(10,15,26,.72); border:1.5px solid rgba(255,255,255,.14); backdrop-filter:blur(10px); }
+  .idx b { font-size:30px; font-weight:700; color:var(--dim); }
+  .idx span { font-size:38px; font-weight:900; font-variant-numeric:tabular-nums; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  .hook { position:absolute; left:64px; right:64px; top:200px; text-align:center; font-size:64px; font-weight:900; color:#fff;
+          background:rgba(0,0,0,.55); padding:24px; border-radius:28px; }
+
+  /* 키워드 장 */
+  .content .main { position:absolute; left:64px; right:64px; bottom:{{ 380 if reel else 130 }}px; }
+  .kno { font-size:30px; font-weight:800; color:var(--pt); letter-spacing:2px; margin-bottom:14px; }
+  .content h2 { font-size:calc(84px * var(--fs)); line-height:1.15; font-weight:900; letter-spacing:-2px; color:#fff;
+                text-shadow:0 4px 24px rgba(0,0,0,.6); }
+  .content h2:not(.plain)::before { content:"#"; color:var(--pt); margin-right:6px; }
+  .lines { margin-top:34px; display:flex; flex-direction:column; gap:14px; }
+  .lines p { font-size:calc(42px * var(--fs)); line-height:1.5; font-weight:500; padding-left:30px; position:relative; }
+  .lines p::before { content:""; position:absolute; left:0; top:.62em; width:12px; height:12px; border-radius:3px; background:var(--pt); }
+  .lines p em { font-weight:800; }
+
+  /* 마무리 */
+  .outro .main { position:absolute; left:64px; right:64px; bottom:{{ 380 if reel else 120 }}px; text-align:center; display:flex; flex-direction:column; align-items:center; gap:26px; }
+  .outro h2 { font-size:calc(60px * var(--fs)); line-height:1.32; font-weight:900; }
+  .outro .cta { font-size:32px; color:var(--dim); font-weight:500; }
+  .outro .follow { font-size:30px; font-weight:800; color:#0A0F1A; background:var(--pt); padding:14px 34px; border-radius:999px; }
+  .outro .disc { margin-top:14px; font-size:22px; line-height:1.5; color:rgba(245,247,251,.5); }
+</style>
+</head>
+<body class="mood-{{ mood }}">
+{% set s = slide %}
+{% set art = s.image_file | data_uri %}
+<div class="frame {{ s.type if s.type in ('cover', 'outro') else 'content' }}">
+  {% if art %}<img class="bg" src="{{ art }}">{% else %}
+  <div class="nobg"><svg viewBox="0 0 1080 520" preserveAspectRatio="none">
+    <polyline fill="none" stroke="var(--pt)" stroke-width="6" stroke-linejoin="round"
+      points="0,420 90,380 170,400 250,330 330,350 410,280 490,300 570,220 650,250 730,180 810,200 890,120 970,140 1080,60"/>
+  </svg></div>{% endif %}
+  <div class="shade"></div>
+
+  {% if s.type == "cover" %}
+  <div class="top"><span class="badge">🇺🇸 {{ cover_label or channel_name }}</span><span class="count">1/{{ total }}</span></div>
+  {% if reel and hook %}<div class="hook">{{ hook }}</div>{% endif %}
+  <div class="main">
+    {% if date %}<div class="date">{{ date }}</div>{% endif %}
+    <h1>{{ s.title | highlight }}</h1>
+    {% if s.body %}<div class="sub">{{ s.body | highlight }}</div>{% endif %}
+    {% if indices %}
+    <div class="idx">
+      {% for i in indices[:4] %}<div><b>{{ i.name }}</b><span class="{{ i.dir }}">{{ '▲' if i.dir == 'up' else '▼' }} {{ i.pct.lstrip('+-') }}</span></div>{% endfor %}
+    </div>
+    {% endif %}
+  </div>
+
+  {% elif s.type == "outro" %}
+  <div class="top"><span class="badge">{{ channel_name }}</span><span class="count">{{ index }}/{{ total }}</span></div>
+  <div class="main">
+    <h2>{{ s.title | highlight }}</h2>
+    {% if s.body %}<div class="cta">{{ s.body }}</div>{% endif %}
+    <div class="follow">{{ teaser }}</div>
+    {% if disclaimer %}<div class="disc">{{ disclaimer }}</div>{% endif %}
+  </div>
+
+  {% else %}
+  <div class="top"><span class="badge">{{ date or channel_name }}</span><span class="count">{{ index }}/{{ total }}</span></div>
+  <div class="main">
+    {% set summary = '한눈에' in s.title %}{% set watch = '앞으로' in s.title %}
+    <div class="kno">{{ 'TODAY' if summary else ('NEXT' if watch else 'KEYWORD %02d' % (content_no - 1 if content_no > 1 else 1)) }}</div>
+    <h2 class="{{ 'plain' if summary or watch else '' }}">{{ s.title }}</h2>
+    <div class="lines">
+      {% for line in (s.body or "").split("\n") if line.strip() %}<p>{{ line.strip() | highlight }}</p>{% endfor %}
+    </div>
+  </div>
+  {% endif %}
+  <div class="handle">{{ handle }}</div>
+</div>
+<script>
+/* 글이 넘쳐 위쪽 표시와 겹치면 글자를 조금씩 줄인다 */
+window.fit = function () {
+  const m = document.querySelector('.main'), top = document.querySelector('.top');
+  if (!m || !top) return;
+  let fs = 1;
+  while (m.getBoundingClientRect().top < top.getBoundingClientRect().bottom + 40 && fs > 0.7) {
+    fs -= 0.04; document.body.style.setProperty('--fs', fs.toFixed(2));
+  }
+};
+</script>
+</body>
+</html>
