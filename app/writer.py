@@ -171,3 +171,50 @@ def _normalize(script: dict, channel: Channel) -> None:
 
 def full_caption(script: dict) -> str:
     return script["caption"].strip() + "\n\n" + " ".join(script["hashtags"])
+
+
+def revise_script(channel: Channel, script: dict, request: str) -> dict:
+    """사용자가 텔레그램으로 보낸 수정 요청(또는 직접 고친 대본 글)을 반영해 대본을 고친다."""
+    prompt = (
+        "아래 [대본 JSON]을 사용자의 [수정 내용]대로 고쳐서 최종 대본 JSON 을 돌려줘라.\n"
+        "- [수정 내용]이 요청(예: '3번 장 더 웃기게', '아들을 딸로')이면 그 요청만 반영하고 나머지는 최대한 그대로 둔다.\n"
+        "- [수정 내용]이 사용자가 직접 고친 대본 글이면, 사용자가 쓴 문장을 그대로 살려 해당 장의 title·body·caption 에 옮긴다.\n"
+        "- 등장인물·장면이 바뀌면 characters 와 각 장의 image(그림 설명, 영어)도 내용에 맞게 고친다.\n"
+        "- 작성 규칙(대사 형식, 말풍선 개수, 한 줄 길이)은 지킨다. 단 사용자가 직접 쓴 문장은 존중한다.\n\n"
+        f"[수정 내용]\n{request}\n\n[대본 JSON]\n" + json.dumps(_plain(script), ensure_ascii=False))
+    try:
+        fixed = llm.ask_json(prompt, SCRIPT_SCHEMA, system=_system(channel),
+                             effort=env("WRITER_EFFORT", "high"), max_tokens=10000)
+    except llm.Stopped as e:
+        raise RuntimeError(f"대본 고치기 실패({e.reason})") from None
+    _normalize(fixed, channel)
+    fixed["keyword"] = "".join(ch for ch in fixed.get("keyword", "").upper() if ch.isalnum())[:8]
+    fixed["emoji"] = fixed.get("emoji", "")[:4]
+    return fixed
+
+
+def _plain(script: dict) -> dict:
+    """AI 에게 다시 넘길 때 그림 경로·검토 기록 같은 내부 값은 뺀다."""
+    keep = set(SCRIPT_SCHEMA["properties"])
+    slide_keep = set(SCRIPT_SCHEMA["properties"]["slides"]["items"]["properties"])
+    out = {k: v for k, v in script.items() if k in keep}
+    out["slides"] = [{k: v for k, v in s.items() if k in slide_keep} for s in script.get("slides", [])]
+    return out
+
+
+def script_text(script: dict) -> str:
+    """텔레그램에서 읽기 쉬운 대본(그림 그리기 전 확인용)."""
+    lines = []
+    n = 0
+    for s in script["slides"]:
+        if s["type"] == "cover":
+            lines += [f"【표지】 {s['title'].replace('*', '')}", s.get("body", "")]
+        elif s["type"] == "outro":
+            lines += ["", f"【마무리】 {s['title']}", s.get("body", "")]
+        else:
+            n += 1
+            lines += ["", f"【{n}장】 {s['title']}", s.get("body", "")]
+    if script.get("hook"):
+        lines += ["", f"🎬 릴스 첫 문구: {script['hook']}"]
+    lines += ["", "📝 캡션", script.get("caption", "")]
+    return "\n".join(l for l in lines if l is not None)

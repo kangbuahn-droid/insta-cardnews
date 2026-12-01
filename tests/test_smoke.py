@@ -100,10 +100,82 @@ def test_prepare_delivers_package(sent, monkeypatch, tmp_path):
     pid = db.insert_post("parenting", f"k{time.time()}", {"title": "t", "body": "b", "comments": []})
     pipeline.prepare(pid)
     row = db.get(pid)
+    # 대본 먼저: 그림 그리기 전에 멈추고 대본만 보낸다
+    assert row["status"] == "script_review", row["error"]
+    assert "대본" in texts(sent) and "sendMediaGroup" not in [m for m, _ in sent]
+    pipeline.produce(pid)  # ✅ 그림 만들기
+    row = db.get(pid)
     assert row["status"] == "delivered", row["error"]
     methods = [m for m, _ in sent]
     assert methods.count("sendMediaGroup") == 1 and "sendVideo" in methods
     assert "완성본" in texts(sent) and "캡션" in texts(sent)
+
+
+def test_script_text_and_buttons(sent, monkeypatch):
+    from app import writer
+    script = json.loads((ROOT / "examples" / "sample_parenting.json").read_text(encoding="utf-8"))
+    t = writer.script_text(script)
+    assert "【표지】" in t and "【1장】" in t and "【마무리】" in t and "*" not in t.split("\n")[0]
+    monkeypatch.setattr(pipeline.writer, "write_script", lambda ch, src, fb=None: dict(script))
+    pid = db.insert_post("parenting", f"b{time.time()}", {"title": "t", "body": "b", "comments": []})
+    pipeline.prepare(pid)
+    ran = []
+    monkeypatch.setattr(commands, "background", lambda name, fn: ran.append(name) or True)
+    cb = {"id": "1", "data": f"draw:{pid}", "message": {"message_id": 5}}
+    commands._handle_button(cb)
+    assert ran == ["그림 만들기"]
+    commands._handle_button({**cb, "data": f"fix:{pid}"})
+    fix_msg = [k for k in range(1, len(sent) + 1) if db.kv_get(f"fix_msg:{k}") == str(pid)]
+    assert fix_msg
+    commands._handle_message({"text": "3장 더 웃기게", "reply_to_message": {"message_id": fix_msg[0]}})
+    assert ran[-1] == "대본 고치기"
+
+
+def test_candidates_pick_flow(sent, monkeypatch):
+    from app import llm, planner
+    from app.common import CHANNELS
+    monkeypatch.setattr(llm, "research", lambda *a, **k: ("메모", [{"title": "x", "url": "https://m.blog.naver.com/a"}]))
+    cand = {"category": "감동", "title": f"후보{time.time()}", "pitch": "줄거리", "outline": "기획", "inspired_by": "맘카페"}
+    seen = []
+    monkeypatch.setattr(llm, "ask_json", lambda prompt, schema, **k: seen.append(prompt) or {"candidates": [cand] * 3})
+    pipeline.offer_candidates(CHANNELS["parenting"])
+    assert "그대로 옮기지 마라" in seen[0] and "메모" in seen[0]
+    assert "후보" in texts(sent) and "blog.naver.com" in texts(sent)
+    batch = max(int(r["k"].split(":")[1]) for r in _kv_like("cands:%"))
+    made = []
+    monkeypatch.setattr(pipeline, "prepare", lambda pid: made.append(pid))
+    pipeline.pick_candidate(batch, 2)
+    assert made and json.loads(db.get(made[0])["source"])["title"] == cand["title"]
+
+
+def _kv_like(pattern):
+    with db.connect() as c:
+        return c.execute("SELECT k FROM kv WHERE k LIKE ?", (pattern,)).fetchall()
+
+
+def test_research_collects_pages(monkeypatch):
+    from app import llm
+    page = type("R", (), {"url": "https://cafe.example/1", "title": "썰"})()
+    blocks = [type("B", (), {"type": "web_search_tool_result", "content": [page]})(),
+              type("B", (), {"type": "text", "text": "정리"})()]
+    seen = []
+    resp = type("Resp", (), {"stop_reason": "end_turn", "content": blocks})()
+    _fake_client(monkeypatch, resp, seen)
+    text, pages = llm.research("q")
+    assert text == "정리" and pages == [{"title": "썰", "url": "https://cafe.example/1"}]
+    assert seen[0]["tools"][0]["type"] == "web_search_20260209"
+
+
+def test_image_styles():
+    from app import images
+    from app.common import CHANNELS
+    ch = CHANNELS["parenting"]
+    names = list(images.styles(ch))
+    assert names[0] == "기본 카툰" and "연필 스케치" in names
+    db.kv_set("image_style:parenting", "연필 스케치")
+    assert images.style_name(ch) == "연필 스케치"
+    db.kv_set("image_style:parenting", "")
+    assert images.style_name(ch) == "기본 카툰"
 
 
 def test_posting_tick_does_nothing_in_delivery_mode(monkeypatch):

@@ -1,7 +1,12 @@
-"""콘텐츠 만들기 흐름: 주제 기획(또는 접수) → 대본 작성·AI 검토 → 그림 → 카드 → 릴스 → 텔레그램 전달."""
+"""콘텐츠 만들기 흐름.
+
+후보 3개(실제 경험담 검색 참고) → 사용자가 고름 → 대본 작성·AI 검토 → 대본을 텔레그램으로 보내 확인
+→ ✅ 를 누르면 그림 → 카드 → 릴스 → 텔레그램 전달.
+"""
 from __future__ import annotations
 
 import json
+import time
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -10,19 +15,59 @@ from zoneinfo import ZoneInfo
 from . import (collector, db, images as imagegen, ingest, maintenance, performance, planner, posting, reels,
                renderer, telegram, voice, writer, youtube)
 from .common import CHANNELS, background, notify, work_lock
-from .config import TZ, Channel
+from .config import TZ, Channel, env
+
+
+def script_first() -> bool:
+    """기본: 대본을 먼저 텔레그램으로 보내고, ✅ 를 눌러야 그림을 그린다. SCRIPT_FIRST=off 면 바로 끝까지."""
+    return (env("SCRIPT_FIRST") or "on").lower() not in ("off", "0", "false", "no")
 
 
 def prepare(post_id: int, feedback: str | None = None) -> None:
-    """글 하나를 완성본으로 만든다. feedback 이 있으면 그 요청을 반영해 다시 쓴다."""
+    """대본을 쓴다. 대본 먼저 확인(기본)이면 텔레그램으로 보내고 멈추고, 아니면 바로 완성본까지 만든다."""
     row = db.get(post_id)
     channel = CHANNELS[row["channel"]]
     try:
         script = writer.write_script(channel, json.loads(row["source"]), feedback)
-        db.update(post_id, script=script, status="written", error=None)
-        if script.get("review_fixes"):
-            notify(f"#{post_id} 대본 검토 완료, {len(script['review_fixes'])}곳 고쳤어요:\n" +
-                   "\n".join(f"· {x}" for x in script["review_fixes"][:5]))
+    except Exception as e:
+        traceback.print_exc()
+        db.update(post_id, status="failed", error=str(e))
+        notify(f"#{post_id} 대본 작성 실패: {e}")
+        return
+    if script_first():
+        _ask_script(post_id, channel, script, script.get("review_fixes"))
+        return
+    db.update(post_id, script=script, status="written", error=None)
+    produce(post_id)
+
+
+def _ask_script(post_id: int, channel: Channel, script: dict, fixes: list[str] | None = None) -> None:
+    db.update(post_id, script=script, status="script_review", error=None)
+    msg_id = telegram.send_script(post_id, channel.display_name, writer.script_text(script), fixes)
+    db.update(post_id, review_message_id=msg_id)
+
+
+def revise(post_id: int, request: str) -> None:
+    """✏️ 고치기 답장: 요청(또는 직접 고친 대본)을 반영해 대본을 고치고 다시 확인받는다."""
+    row = db.get(post_id)
+    channel = CHANNELS[row["channel"]]
+    try:
+        script = writer.revise_script(channel, json.loads(row["script"]), request)
+    except Exception as e:
+        traceback.print_exc()
+        notify(f"#{post_id} 대본 고치기 실패: {e}\n✏️ 고치기를 다시 눌러 주세요.")
+        _ask_script(post_id, channel, json.loads(row["script"]))
+        return
+    _ask_script(post_id, channel, script)
+
+
+def produce(post_id: int) -> None:
+    """확정된 대본으로 그림 → 카드 → 릴스 → 텔레그램 전달."""
+    row = db.get(post_id)
+    channel = CHANNELS[row["channel"]]
+    try:
+        script = json.loads(row["script"])
+        db.update(post_id, status="drawing", error=None)
         art_warnings = imagegen.for_script(channel, script, renderer.out_dir(channel, post_id) / "art")
         if art_warnings:
             notify(f"#{post_id} 그림 일부를 못 만들어서 디자인만으로 채웠어요:\n" + "\n".join(art_warnings[:3]))
@@ -40,7 +85,7 @@ def prepare(post_id: int, feedback: str | None = None) -> None:
             db.update(post_id, status="delivered", review_message_id=msg_id)
         else:
             posting.queue_for_review(post_id, channel, images, caption, video, video_note, problems)
-        print(f"[prepare] #{post_id} 완료")
+        print(f"[produce] #{post_id} 완료")
     except Exception as e:
         traceback.print_exc()
         db.update(post_id, status="failed", error=str(e))
@@ -137,6 +182,75 @@ def prepare_new() -> None:
         ingest.scan(name)
     for row in db.by_status("new"):
         prepare(row["id"])
+
+
+# ---------- 이야기 후보 3개 고르기 ----------
+
+def offer_candidates(channel: Channel, idea: str | None = None) -> None:
+    """실제 육아 경험담을 검색해 참고한 이야기 후보 3개를 텔레그램으로 보낸다."""
+    try:
+        cands, where = planner.candidates(channel, idea)
+    except Exception as e:
+        traceback.print_exc()
+        notify(f"[{channel.display_name}] 이야기 후보 만들기 실패: {e}")
+        return
+    if not cands:
+        notify("이야기 후보를 못 만들었어요. 잠시 뒤 다시 /collect 해 주세요.")
+        return
+    batch = int(time.time())
+    db.kv_set(f"cands:{batch}", json.dumps({"channel": channel.name, "idea": idea, "cands": cands}, ensure_ascii=False))
+    telegram.send_candidates(batch, channel.display_name, cands, where)
+
+
+def pick_candidate(batch: int, n: int) -> None:
+    """후보 n번을 새 글로 만들고 대본을 쓴다(대본은 텔레그램으로 확인받는다)."""
+    data = json.loads(db.kv_get(f"cands:{batch}") or "{}")
+    cands = data.get("cands") or []
+    if not 1 <= n <= len(cands):
+        notify("그 후보를 찾지 못했어요. /collect 로 다시 받아 주세요.")
+        return
+    channel = CHANNELS[data["channel"]]
+    post_id = planner.add_candidate(channel, cands[n - 1])
+    if not post_id:
+        notify("이미 고른 후보예요.")
+        return
+    prepare(post_id)
+
+
+def more_candidates(batch: int) -> None:
+    data = json.loads(db.kv_get(f"cands:{batch}") or "{}")
+    channel = CHANNELS.get(data.get("channel", ""), next(iter(CHANNELS.values())))
+    offer_candidates(channel, data.get("idea"))
+
+
+# ---------- 그림체 샘플 ----------
+
+def style_sample(post_id: int | None = None) -> None:
+    """채널의 다른 그림체들(연필 스케치 등)로 같은 장면 3장을 그려 카드로 보낸다. 게시물은 바꾸지 않는다."""
+    channel = next(iter(CHANNELS.values()))
+    row = db.get(post_id) if post_id else None
+    if row and row["script"]:
+        channel = CHANNELS.get(row["channel"], channel)
+        script = json.loads(row["script"])
+        label = f"#{post_id}"
+    else:
+        script = json.loads((Path(__file__).resolve().parent.parent / "examples" / "sample_parenting.json")
+                            .read_text(encoding="utf-8"))
+        label = "예시 이야기"
+    styles = imagegen.styles(channel)
+    picks = [s for s in script["slides"] if s["type"] == "cover"][:1] + \
+            [s for s in script["slides"] if s["type"] == "content"][:2]
+    for i, (name, prompt) in enumerate(styles.items()):
+        if i == 0:
+            continue  # 0번은 지금 쓰는 그림체
+        sample = {**script, "slides": [dict(s, image_mode="illustration") for s in picks]}
+        key = f"style{i}"
+        warnings = imagegen.for_script(channel, sample, renderer.out_dir(channel, f"sample-{key}") / "art", style=prompt)
+        cards = renderer.render(channel, sample, f"sample-{key}")
+        telegram.send_photos(cards)
+        notify(f"🎨 {i}번 그림체: {name} ({label}, 샘플이라 게시되지 않아요)"
+               + (f"\n⚠️ {warnings[0]}" if warnings else ""))
+    telegram.send_style_choice(list(styles), imagegen.style_name(channel))
 
 
 # ---------- 메인 루프에서 1분마다 ----------

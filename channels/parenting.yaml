@@ -48,10 +48,25 @@ extra:
     tense: emotional
     upbeat: upbeat
   # 등장인물 생김새는 이야기마다 AI가 정해 모든 그림에 똑같이 넣는다(script 의 characters)
+  image_styles:            # /style 샘플 순서: 0번 = 위 image_style(기본 카툰), 1번부터 아래
+    연필 스케치: >
+      Hand-drawn graphite pencil sketch on warm off-white sketchbook paper, loose confident pencil lines with visible strokes,
+      soft cross-hatching and smudged shading, monochrome gray tones, gentle realistic proportions, everyday Korean family moment,
+      quiet nostalgic and heartfelt mood, looks drawn by hand by a real illustrator, not digital, not 3D, not glossy, single panel
+    연필+색연필: >
+      Hand-drawn pencil sketch with light colored-pencil tints on textured cream paper, visible pencil strokes and paper grain,
+      soft muted colors only partly filled in, gentle realistic proportions, warm nostalgic everyday Korean family moment,
+      like a page from an illustrator's sketchbook, not digital, not 3D, not glossy, single panel
+    사진 느낌 연필화: >
+      Realistic pencil drawing that looks like a candid family photo redrawn in graphite, photographic composition and natural
+      window light, detailed fine pencil shading and texture on paper, black and white, true-to-life Korean faces and home interior,
+      emotional documentary feel, not a photo, not digital painting, not 3D, single panel
 
 image_style: >
   Simple cute cartoon illustration, minimal clean line drawing, flat soft pastel colors, plain light background,
   expressive simple faces, warm and heartwarming mood, like a gentle Korean picture-diary webtoon, single panel
+
+# 다른 그림체 후보(텔레그램 /style 로 샘플을 받아 보고 고른다. 고른 그림체는 다음 글부터 모든 그림에 쓰임)
 
 
 hashtags: ["#육아", "#육아공감", "#육아썰", "#감동썰", "#엄마", "#아빠", "#아이", "#가족", "#육아스타그램", "#카드뉴스"]

@@ -1,7 +1,8 @@
 """텔레그램으로 받은 명령·버튼·글을 처리한다.
 
 - 명령은 COMMANDS 표에 있다(/collect, /tip, /status, /health ...). /help 로 목록을 볼 수 있다.
-- 버튼: [다시 쓰기] → 답장으로 받은 요청을 반영해 다시 만든다, [버리기]
+- 버튼: 후보 [1번][2번][3번][다른 후보] → 대본 [✅ 그림 만들기][✏️ 고치기(답장)][🗑 버리기]
+  완성본 [다시 쓰기] → 답장으로 받은 요청을 반영해 대본부터 다시, [버리기]. 그림체 [0번~3번](/style)
   자동 게시 모드(DELIVERY_ONLY=off)일 때만: [승인] [지금 게시] [유튜브 쇼츠 업로드]
 - 명령이 아닌 긴 글은 새 이야기 재료로 접수한다(첫 줄 = 제목, '---' 아래 = 댓글, 첫 줄에 '#채널이름' 으로 채널 지정).
 """
@@ -10,10 +11,11 @@ from __future__ import annotations
 import json
 import re
 
-from . import db, ingest, instagram, maintenance, performance, planner, posting, telegram, voice, youtube
+from . import db, images as imagegen, ingest, instagram, maintenance, performance, posting, telegram, voice, youtube
 from .common import CHANNELS, background
 from .config import DATA_DIR
-from .pipeline import prepare, prepare_new, run_collect, voice_sample
+from .pipeline import (more_candidates, offer_candidates, pick_candidate, prepare, produce, revise,
+                       style_sample, voice_sample)
 
 
 def handle_updates() -> None:
@@ -26,14 +28,42 @@ def handle_updates() -> None:
 
 # ---------- 버튼 ----------
 
+def _busy(cb: dict) -> None:
+    telegram.answer_callback(cb["id"], "다른 작업 중이에요. 끝나면 다시 눌러 주세요.")
+
+
 def _handle_button(cb: dict) -> None:
     action, _, raw_id = cb.get("data", "").partition(":")
     if action == "noop" or not raw_id.isdigit():
         telegram.answer_callback(cb["id"], "")
         return
+    msg_id = cb["message"]["message_id"]
+    # 글번호가 아닌 버튼: 이야기 후보 고르기, 그림체 고르기
+    if action in ("pick1", "pick2", "pick3"):
+        n = int(action[-1])
+        if not background("대본 쓰기", lambda: pick_candidate(int(raw_id), n)):
+            return _busy(cb)
+        telegram.answer_callback(cb["id"], f"{n}번으로 대본을 쓸게요")
+        telegram.clear_buttons(msg_id, f"✅ {n}번 선택 · 대본 쓰는 중(2~4분)")
+        return
+    if action == "more":
+        if not background("이야기 후보", lambda: more_candidates(int(raw_id))):
+            return _busy(cb)
+        telegram.answer_callback(cb["id"], "다른 후보를 찾는 중이에요")
+        telegram.clear_buttons(msg_id, "🔄 다른 후보 찾는 중(2~4분)")
+        return
+    if action == "style":
+        names = list(imagegen.styles(next(iter(CHANNELS.values()))))
+        i = int(raw_id)
+        if i < len(names):
+            for ch in CHANNELS.values():
+                db.kv_set(f"image_style:{ch.name}", names[i])
+            telegram.answer_callback(cb["id"], f"{names[i]} 로 바꿨어요")
+            telegram.clear_buttons(msg_id, f"✅ 그림체: {names[i]}")
+            telegram.send_text(f"🎨 다음 글부터 그림체를 '{names[i]}'(으)로 그려요. 바꾸려면 /style")
+        return
     post_id = int(raw_id)
     row = db.get(post_id)
-    msg_id = cb["message"]["message_id"]
     if not row:
         telegram.answer_callback(cb["id"], "없는 글이에요")
         return
@@ -45,6 +75,23 @@ def _handle_button(cb: dict) -> None:
         )
         db.kv_set(f"feedback_msg:{ask['message_id']}", str(post_id))
         telegram.clear_buttons(msg_id, "✏️ 재작성 요청됨")
+    elif action == "draw":
+        if row["status"] != "script_review":
+            telegram.answer_callback(cb["id"], "이미 진행했거나 고치는 중인 대본이에요")
+            return
+        if not background("그림 만들기", lambda: produce(post_id)):
+            return _busy(cb)
+        telegram.answer_callback(cb["id"], "그림을 그리기 시작해요")
+        telegram.clear_buttons(msg_id, "🎨 그림 그리는 중(3~8분)")
+    elif action == "fix":
+        telegram.answer_callback(cb["id"], "고칠 내용을 답장으로 보내주세요")
+        ask = telegram.send_text(
+            f"#{post_id} 어디를 어떻게 고칠까요? 이 메시지에 답장으로 보내주세요.\n"
+            "(예: '3장 더 웃기게', '마지막 대사 바꿔줘', 또는 대본을 직접 고쳐서 통째로)",
+            reply_markup={"force_reply": True},
+        )
+        db.kv_set(f"fix_msg:{ask['message_id']}", str(post_id))
+        telegram.clear_buttons(msg_id, "✏️ 고치는 중")
     elif action == "discard":
         db.update(post_id, status="discarded", source="{}", script=None)  # 원문은 지움
         telegram.answer_callback(cb["id"], "폐기했어요")
@@ -81,9 +128,11 @@ def _post_id_arg(text: str) -> int | None:
 def cmd_help(text: str) -> None:
     lines = [
         "📌 쓰는 법",
-        "/collect 새 이야기 1편 만들기 (3~10분, 완성되면 사진·영상·캡션이 와요)",
-        "/tip 주제 원하는 주제로 1편 만들기 (예: /tip 첫 등원날 아빠의 눈물)",
+        "/collect 실제 육아 경험담을 찾아보고 이야기 후보 3개 받기 → 번호 고르기",
+        "/tip 주제 그 주제로 후보 3개 받기 (예: /tip 첫 등원날 아빠의 눈물)",
         "이야기 재료를 길게 써서 보내도 그걸로 만들어요 (첫 줄 = 제목)",
+        "→ 대본이 먼저 와요. 읽고 ✏️ 고치기 또는 ✅ 그림 만들기",
+        "/style 연필 스케치 같은 다른 그림체 샘플 받고 고르기",
         "",
         "🔧 확인",
         "/status 만든 글 현황",
@@ -117,11 +166,9 @@ def cmd_collect(text: str) -> None:
         telegram.send_text("자동 수집 소스가 있는 채널이 없어요.")
         return
 
-    def job():
-        run_collect(CHANNELS[name])
-        prepare_new()
-    if background("콘텐츠 만들기", job):
-        telegram.send_text(f"[{CHANNELS[name].display_name}] 새 콘텐츠 준비 시작 (3~10분 걸려요. 그동안 다른 명령도 돼요)")
+    if background("이야기 후보", lambda: offer_candidates(CHANNELS[name])):
+        telegram.send_text(f"[{CHANNELS[name].display_name}] 인터넷의 실제 육아 경험담을 찾아보고 이야기 후보 3개를 만들고 있어요 "
+                           "(2~4분). 오면 번호를 골라 주세요.")
     else:
         telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
 
@@ -133,24 +180,26 @@ def cmd_tip(text: str) -> None:
         telegram.send_text("사용법: /tip 만들고 싶은 주제 (예: /tip 첫 등원날 아빠의 눈물)")
         return
 
-    def job():
-        ids, _ = planner.plan(CHANNELS[name], 1, idea=idea)
-        if ids:
-            telegram.send_text(f"#{ids[0]} 주제 접수했어요. 카드 만드는 중…")
-            prepare(ids[0])
-        else:
-            telegram.send_text("이미 같은 제목의 글이 있어서 만들지 않았어요. 조금 다르게 적어 주세요.")
-    if background("주제 카드 만들기", job):
-        telegram.send_text("주제를 기획하고 있어요…")
+    if background("이야기 후보", lambda: offer_candidates(CHANNELS[name], idea)):
+        telegram.send_text(f"'{idea}' 관련 실제 경험담을 찾아보고 이야기 후보 3개를 만들고 있어요(2~4분)…")
     else:
         telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
+
+
+def cmd_style(text: str) -> None:
+    if background("그림체 샘플", lambda: style_sample(_post_id_arg(text))):
+        telegram.send_text("🎨 같은 장면을 다른 그림체(연필 스케치 등)로 그려 보고 있어요. 그림체마다 3장씩, 5~10분 걸려요.\n"
+                           "샘플이라 게시물은 바뀌지 않아요. 다 오면 마음에 드는 번호를 눌러 주세요.")
+    else:
+        telegram.send_text("다른 작업 중이에요. 끝나면 다시 보내 주세요.")
 
 
 def cmd_status(text: str) -> None:
     lines = []
     for name, ch in CHANNELS.items():
         if posting.delivery_only():
-            lines.append(f"{name} (텔레그램 전달): 보낸 글 {len(db.by_status('delivered', name))} · "
+            lines.append(f"{name} (텔레그램 전달): 대본 확인 대기 {len(db.by_status('script_review', name))} · "
+                         f"보낸 글 {len(db.by_status('delivered', name))} · "
                          f"실패 {len(db.by_status('failed', name))}")
         else:
             counts = {s: len(db.by_status(s, name)) for s in ("pending_review", "approved", "failed")}
@@ -279,7 +328,7 @@ def cmd_ytauto(text: str) -> None:
 
 COMMANDS = {
     "/start": cmd_help, "/help": cmd_help,
-    "/collect": cmd_collect, "/tip": cmd_tip,
+    "/collect": cmd_collect, "/tip": cmd_tip, "/style": cmd_style,
     "/status": cmd_status, "/health": cmd_health, "/version": cmd_version, "/report": cmd_report,
     "/igcheck": cmd_igcheck, "/whereami": cmd_whereami,
     "/voice": cmd_voice, "/voicepin": cmd_voicepin,
@@ -305,10 +354,18 @@ def _looks_like_secret(text: str) -> bool:
 def _handle_message(msg: dict) -> None:
     text = (msg.get("text") or "").strip()
     reply_to = msg.get("reply_to_message", {}).get("message_id")
-    if reply_to and (pid := db.kv_get(f"feedback_msg:{reply_to}")):  # [다시 쓰기]에 단 답장
+    if reply_to and (pid := db.kv_get(f"fix_msg:{reply_to}")):  # 대본 [✏️ 고치기]에 단 답장
+        if background("대본 고치기", lambda: revise(int(pid), text)):
+            telegram.send_text(f"#{pid} 대본 고치는 중… (1~3분, 고친 대본이 다시 와요)")
+        else:
+            telegram.send_text("다른 작업 중이에요. 끝나면 같은 메시지에 다시 답장해 주세요.")
+        return
+    if reply_to and (pid := db.kv_get(f"feedback_msg:{reply_to}")):  # 완성본 [다시 쓰기]에 단 답장
         feedback = None if text in ("다시", "ㄱ") else text
-        telegram.send_text(f"#{pid} 다시 만드는 중…")
-        prepare(int(pid), feedback)
+        if background("다시 쓰기", lambda: prepare(int(pid), feedback)):
+            telegram.send_text(f"#{pid} 대본부터 다시 쓰는 중… (대본이 먼저 와요)")
+        else:
+            telegram.send_text("다른 작업 중이에요. 끝나면 같은 메시지에 다시 답장해 주세요.")
         return
     if text.startswith("/"):
         name = text.split()[0].split("@")[0].lower()  # '/help@봇이름' 도 받는다
@@ -342,5 +399,7 @@ def _accept_story(text: str) -> None:
     if not post_id:
         telegram.send_text("이미 받은 글이에요.")
         return
-    telegram.send_text(f"#{post_id} 접수했어요. 카드 만드는 중…")
-    prepare(post_id)
+    if background("대본 쓰기", lambda: prepare(post_id)):
+        telegram.send_text(f"#{post_id} 접수했어요. 대본 쓰는 중… (대본이 먼저 와요)")
+    else:
+        telegram.send_text(f"#{post_id} 접수했어요. 지금 다른 작업 중이라 끝나면 이어서 만들게요.")

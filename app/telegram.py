@@ -1,5 +1,7 @@
 """텔레그램 보내기·받기(Bot API). 명령 처리는 commands.py 에 있다.
 
+- send_candidates: 이야기 후보 3개 → 번호 버튼으로 고르기
+- send_script : 그림 그리기 전 대본 확인. [✅ 그림 만들기][✏️ 고치기][🗑 버리기]
 - send_package: 완성본 전달(기본). 카드 사진 → 릴스 영상 → 복사용 캡션 → 쇼츠 제목 → [다시 쓰기][버리기]
 - send_review : 자동 게시 모드(DELIVERY_ONLY=off)에서만 쓰는 검수 요청. [승인][지금 게시][재작성][폐기]
 """
@@ -81,6 +83,41 @@ def send_package(post_id: int, channel_name: str, images: list[Path], caption: s
         send_text("유튜브 쇼츠 제목 (복사용)\n\n" + shorts_title)
     msg = send_text(f"#{post_id} 마음에 안 들면 다시 쓰게 할 수 있어요. 다시 쓸 때 원하는 점을 같이 보내도 돼요.",
                     reply_markup=_buttons([("✏️ 다시 쓰기", f"rewrite:{post_id}"), ("🗑 버리기", f"discard:{post_id}")]))
+    return msg["message_id"]
+
+
+def send_script(post_id: int, channel_name: str, text: str, fixes: list[str] | None = None) -> int:
+    """그림 그리기 전 대본 확인: 대본 글 + [✅ 그림 만들기][✏️ 고치기][🗑 버리기]."""
+    head = f"📝 [{channel_name}] #{post_id} 대본이 나왔어요. 읽어 보고 괜찮으면 ✅ 를 눌러 주세요(그때 그림을 그려요)."
+    if fixes:
+        head += "\n(AI 검토에서 고친 곳: " + " / ".join(fixes[:3]) + ")"
+    send_text(head)
+    for i in range(0, len(text), 3500):  # 긴 대본은 나눠서
+        send_text(text[i:i + 3500])
+    msg = send_text(f"#{post_id} 대본 어때요? 고칠 곳은 ✏️ 를 누르고 답장으로 보내 주세요.\n"
+                    "(예: '3장 더 웃기게', '아들을 딸로', 또는 위 대본을 복사해 직접 고쳐서 보내도 돼요)",
+                    reply_markup=_buttons([("✅ 그림 만들기", f"draw:{post_id}")],
+                                          [("✏️ 고치기", f"fix:{post_id}"), ("🗑 버리기", f"discard:{post_id}")]))
+    return msg["message_id"]
+
+
+def send_candidates(batch: int, channel_name: str, cands: list[dict], where: str) -> int:
+    """이야기 후보 3개 + [1][2][3][다른 후보]."""
+    lines = [f"💡 [{channel_name}] 이야기 후보예요. 마음에 드는 번호를 눌러 주세요."]
+    if where:
+        lines.append(f"(참고한 실제 경험담: {where}. 그대로 옮기지 않고 새 이야기로 바꿔 썼어요)")
+    for i, c in enumerate(cands, start=1):
+        lines += ["", f"{i}️⃣ {c['title']}", c["pitch"], f"└ 착안: {c['inspired_by']}"]
+    nums = [(f"{i}번", f"pick{i}:{batch}") for i in range(1, len(cands) + 1)]
+    msg = send_text("\n".join(lines), reply_markup=_buttons(nums, [("🔄 다른 후보 3개", f"more:{batch}")]))
+    return msg["message_id"]
+
+
+def send_style_choice(names: list[str], current: str) -> int:
+    """그림체 고르기 버튼(번호는 샘플 순서와 같다)."""
+    rows = [[(f"{'✅ ' if n == current else ''}{i}번 {n}", f"style:{i}")] for i, n in enumerate(names)]
+    msg = send_text(f"앞으로 쓸 그림체를 골라 주세요. 지금: {current}\n(0번은 지금까지 쓰던 그림체예요)",
+                    reply_markup=_buttons(*rows))
     return msg["message_id"]
 
 

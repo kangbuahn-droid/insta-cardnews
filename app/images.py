@@ -120,7 +120,18 @@ def generate(prompt: str, out: Path, shape: str = "square") -> Path:
     return out
 
 
-def for_script(channel: Channel, script: dict, out_dir: Path) -> list[str]:
+def styles(channel: Channel) -> dict[str, str]:
+    """그림체 이름 → 그림 설명. 첫 번째는 yaml 의 기본 image_style, 나머지는 extra.image_styles."""
+    return {"기본 카툰": channel.image_style, **(channel.extra.get("image_styles") or {})}
+
+
+def style_name(channel: Channel) -> str:
+    from . import db
+    name = db.kv_get(f"image_style:{channel.name}") or channel.extra.get("default_style") or ""
+    return name if name in styles(channel) else "기본 카툰"
+
+
+def for_script(channel: Channel, script: dict, out_dir: Path, style: str | None = None) -> list[str]:
     """슬라이드마다 필요한 그림을 만들어 slide['image_file'] 에 경로를 넣는다. 경고 목록 반환."""
     if provider() == "none":
         return []
@@ -136,7 +147,7 @@ def for_script(channel: Channel, script: dict, out_dir: Path) -> list[str]:
         if mode == "example":
             prompt = f"{desc}\n{NO_TEXT}"  # 슬라이드에 적힌 프롬프트의 실제 결과물
         else:
-            prompt = f"{desc}. {characters} {channel.image_style} {NO_TEXT}"
+            prompt = f"{desc}. {characters} {style or styles(channel)[style_name(channel)]} {NO_TEXT}"
         try:
             path = generate(prompt, out_dir / f"img{i:02d}.png", shape="portrait" if slide["type"] == "cover" else channel.extra.get("panel_shape", "square"))
             slide["image_file"] = str(path)

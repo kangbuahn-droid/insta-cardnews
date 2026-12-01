@@ -39,3 +39,34 @@ def ask_json(prompt: str, schema: dict, *, system: str | None = None, effort: st
     if response.stop_reason in ("refusal", "max_tokens"):
         raise Stopped(response.stop_reason)
     return json.loads("".join(b.text for b in response.content if b.type == "text"))
+
+
+def research(prompt: str, *, system: str | None = None, max_searches: int = 6,
+             max_tokens: int = 8000) -> tuple[str, list[dict]]:
+    """웹 검색을 써서 조사한 메모(글)와 참고한 페이지 목록 [{title, url}] 을 돌려준다."""
+    kwargs = {"system": system} if system else {}
+    messages = [{"role": "user", "content": prompt}]
+    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": max_searches,
+              "user_location": {"type": "approximate", "country": "KR", "timezone": "Asia/Seoul"}}]
+    pages: dict[str, str] = {}
+    text = ""
+    for _ in range(4):  # 검색이 길어지면 서버가 잠깐 멈추므로(pause_turn) 이어서 부른다
+        response = client().beta.messages.create(
+            model=MODEL, max_tokens=max_tokens, messages=messages, tools=tools,
+            output_config={"effort": "medium"},
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
+        for b in response.content:
+            if b.type == "text":
+                text += b.text
+            elif b.type == "web_search_tool_result" and isinstance(b.content, list):
+                for r in b.content:
+                    url = getattr(r, "url", None)
+                    if url:
+                        pages.setdefault(url, getattr(r, "title", "") or "")
+        if response.stop_reason == "pause_turn":
+            messages.append({"role": "assistant", "content": response.content})
+            continue
+        if response.stop_reason == "refusal":
+            raise Stopped("refusal")
+        break
+    return text.strip(), [{"title": t, "url": u} for u, t in pages.items()]
