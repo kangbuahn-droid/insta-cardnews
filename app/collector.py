@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import calendar
-import json
 import time
 from datetime import datetime, timedelta
 
@@ -14,9 +13,8 @@ import feedparser
 import httpx
 import trafilatura
 
-from . import db, ingest, performance
+from . import db, ingest, llm, performance
 from .config import Channel
-from .writer import MODEL, _client
 
 UA = "Mozilla/5.0 (compatible; insta-cardnews/1.0; +rss reader)"
 
@@ -76,18 +74,12 @@ def pick(channel: Channel, items: list[dict], k: int) -> list[dict]:
     if len(items) <= k:
         return items
     listing = "\n".join(f"[{i}] ({it['source_name']}) {it['title']} — {it['summary'][:150]}" for i, it in enumerate(items))
-    response = _client().beta.messages.create(
-        model=MODEL,
-        max_tokens=4000,
-        system=channel.persona + "\n" + channel.pick_rules + performance.learning_hint(channel),
-        messages=[{"role": "user", "content": f"아래 기사 중 {k}개를 골라라. 같은 사건은 하나만.\n\n{listing}"}],
-        output_config={"effort": "low", "format": {"type": "json_schema", "schema": PICK_SCHEMA}},
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-    )
-    if response.stop_reason in ("refusal", "max_tokens"):
+    try:
+        picks = llm.ask_json(f"아래 기사 중 {k}개를 골라라. 같은 사건은 하나만.\n\n{listing}", PICK_SCHEMA,
+                             system=channel.persona + "\n" + channel.pick_rules + performance.learning_hint(channel),
+                             max_tokens=4000)["picks"]
+    except llm.Stopped:
         return items[:k]
-    picks = json.loads("".join(b.text for b in response.content if b.type == "text"))["picks"]
     chosen = []
     for p in picks:
         if 0 <= p["index"] < len(items) and items[p["index"]] not in chosen:

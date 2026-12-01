@@ -1,0 +1,17 @@
+# 코드가 올라오면 기본 동작 점검(tests/)을 돌린다. 서버는 main 을 자동으로 받으므로, 합치기 전에 여기서 통과해야 한다.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest pyflakes
+      - run: python -m pyflakes app main.py tests
+      - run: python -m pytest tests -q

@@ -1,6 +1,6 @@
 """서버 관리: 오래된 파일 정리, 매일 백업, 하루 한 번 상태 알림.
 
-- 정리: 게시(또는 폐기)된 지 KEEP_DAYS(기본 30일) 지난 글의 그림·영상 폴더를 지운다. 게시 기록(DB)은 남긴다.
+- 정리: 게시·전달(또는 폐기)된 지 KEEP_DAYS(기본 30일) 지난 글의 그림·영상 폴더를 지운다. 게시 기록(DB)은 남긴다.
   작업용 음악·목소리 파일(music-*.wav, voice.wav)은 3일 뒤 지운다.
 - 백업: 매일 STATUS_HOUR(기본 9시)에 posts.db 복사본을 텔레그램으로 보낸다. 로그인 토큰 같은 비밀값은 빼고 보낸다.
 - 상태 알림: 같은 시간에 "정상 작동 중 · 예약 n개 · 디스크 남은 공간" 을 보낸다.
@@ -40,7 +40,7 @@ def cleanup(now: datetime | None = None) -> tuple[int, int]:
         row = db.get(int(pid)) if pid.isdigit() else None
         if row is None:
             old = datetime.fromtimestamp(d.stat().st_mtime) < cutoff  # 기록 없는 폴더는 수정 시각으로
-        elif row["status"] in ("published", "discarded", "failed"):
+        elif row["status"] in ("published", "delivered", "discarded", "failed"):
             when = row["published_at"] or row["updated_at"]
             old = bool(when) and datetime.fromisoformat(when) < cutoff
         else:
@@ -82,11 +82,15 @@ def backup_file() -> Path:
 
 
 def status_text(channels: dict) -> str:
+    from .posting import delivery_only
     gb, pct = disk_free()
     lines = ["✅ 정상 작동 중"]
     for ch in channels.values():
-        lines.append(f"[{ch.display_name}] 예약 {len(db.by_status('approved', ch.name))}개 · "
-                     f"검수 대기 {len(db.by_status('pending_review', ch.name))}개")
+        if delivery_only():
+            lines.append(f"[{ch.display_name}] 텔레그램으로 보낸 글 {len(db.by_status('delivered', ch.name))}개")
+        else:
+            lines.append(f"[{ch.display_name}] 예약 {len(db.by_status('approved', ch.name))}개 · "
+                         f"검수 대기 {len(db.by_status('pending_review', ch.name))}개")
     lines.append(f"서버 저장공간 남은 양 {gb:.1f}GB ({pct:.0f}%)")
     if pct < 15:
         lines.append("⚠️ 저장공간이 얼마 안 남았어요. KEEP_DAYS 를 줄이거나 서버 디스크를 늘려 주세요.")
@@ -107,9 +111,7 @@ def daily_due(channels: dict, notify) -> None:
     notify(text)
     try:
         f = backup_file()
-        telegram.call("sendDocument", files={"document": (f.name, f.read_bytes(), "application/octet-stream")},
-                      http_timeout=120, chat_id=telegram.chat_id(),
-                      caption="📦 매일 백업(게시 기록·성과). 서버가 망가지면 이 파일로 되살릴 수 있어요.")
+        telegram.send_file(f, "📦 매일 백업(게시 기록·성과). 서버가 망가지면 이 파일로 되살릴 수 있어요.")
         f.unlink(missing_ok=True)
     except Exception as e:
         notify(f"백업 전송 실패: {e}")

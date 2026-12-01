@@ -16,18 +16,20 @@ from . import db
 from .config import INBOX_DIR
 
 
+def parse_text(text: str) -> dict:
+    """첫 줄 = 제목, 그 다음 = 본문, '---' 한 줄 아래 = 댓글(한 줄에 하나). 텔레그램으로 붙여넣은 글도 이걸 쓴다."""
+    head, _, comments = text.strip().partition("\n---")
+    lines = head.strip().splitlines()
+    return {
+        "title": lines[0].strip() if lines else "",
+        "body": "\n".join(lines[1:]).strip(),
+        "comments": [c.strip() for c in comments.strip("-\n ").splitlines() if c.strip()],
+    }
+
+
 def parse_file(path: Path) -> dict:
     text = path.read_text(encoding="utf-8").strip()
-    if path.suffix == ".json":
-        data = json.loads(text)
-    else:
-        head, _, comments = text.partition("\n---")
-        lines = head.splitlines()
-        data = {
-            "title": lines[0].strip() if lines else "",
-            "body": "\n".join(lines[1:]).strip(),
-            "comments": [c.strip() for c in comments.strip("-\n ").splitlines() if c.strip()],
-        }
+    data = json.loads(text) if path.suffix == ".json" else parse_text(text)
     data.setdefault("comments", [])
     if not data.get("body"):
         raise ValueError(f"{path.name}: 본문이 비어 있습니다")

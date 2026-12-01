@@ -1,16 +1,15 @@
 """실행 진입점.
 
-python main.py run                         # 서버에서 계속 실행(텔레그램 + inbox + 예약 게시)
-python main.py preview inbox/sample.txt    # AI 작성 + 이미지 렌더만 로컬에서 확인
-python main.py preview --script examples/sample_script.json   # AI 없이 템플릿만 확인
-python main.py collect ai_news             # 뉴스 수집만 테스트(AI 선별 포함, 카드는 안 만듦)
-python main.py quota                       # 인스타 24시간 게시 사용량
-python main.py report                      # 최근 7일 성과 리포트
+python main.py run                         # 서버에서 계속 실행(텔레그램 명령 + 매일 점검)
+python main.py preview inbox/sample.txt    # AI 작성 + 카드 이미지만 만들어 보기
+python main.py preview --script examples/sample_parenting.json --channel parenting   # AI 없이 디자인만 확인
+python main.py report                      # 최근 7일 인스타 성과 리포트
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 import traceback
 from pathlib import Path
@@ -22,13 +21,16 @@ WARNINGS: list[str] = []
 def preflight() -> list[str]:
     """Check settings before starting. Messages are in English because the
     Lightsail browser terminal cannot show Korean characters."""
-    import os
     import httpx
 
+    from app.posting import delivery_only
+
+    required = ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]
+    if not delivery_only():  # 자동 게시를 켰을 때만 인스타·이미지 저장소 설정이 꼭 필요하다
+        required += ["IG_USER_ID", "IG_ACCESS_TOKEN", "S3_ENDPOINT_URL", "S3_ACCESS_KEY_ID",
+                     "S3_SECRET_ACCESS_KEY", "S3_BUCKET", "PUBLIC_BASE_URL"]
     problems = []
-    for name in ("ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "IG_USER_ID",
-                 "IG_ACCESS_TOKEN", "S3_ENDPOINT_URL", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
-                 "S3_BUCKET", "PUBLIC_BASE_URL"):
+    for name in required:
         value = os.getenv(name, "")
         if not value:
             problems.append(f"{name} is empty in .env")
@@ -38,7 +40,7 @@ def preflight() -> list[str]:
     if token:
         try:
             r = httpx.get(f"https://api.telegram.org/bot{token}/getMe", timeout=20)
-            if r.status_code == 401 or r.status_code == 404:
+            if r.status_code in (401, 404):
                 problems.append("TELEGRAM_BOT_TOKEN is wrong (Telegram says Unauthorized). "
                                 "Copy the whole token from BotFather again, e.g. 123456789:AAH...")
         except Exception as e:
@@ -58,7 +60,7 @@ def preflight() -> list[str]:
             else:
                 # 인스타 문제는 봇을 멈추지 않는다(카드 만들기·텔레그램은 계속). 시작 후 텔레그램으로 알린다.
                 print(f"[warn] Instagram rejected IG_ACCESS_TOKEN / IG_USER_ID: {err[:100]}", flush=True)
-                WARNINGS.append(f"인스타 연결 문제: {err[:150]}\n게시는 실패하지만 카드 만들기와 명령은 계속 돼요.")
+                WARNINGS.append(f"인스타 연결 문제: {err[:150]}\n성과 리포트는 안 되지만 카드 만들기와 명령은 계속 돼요.")
     oa = os.getenv("OPENAI_API_KEY", "").strip()
     if not oa and not os.getenv("GEMINI_API_KEY", "").strip():
         print("[warn] OPENAI_API_KEY is empty - cards will be made without AI pictures", flush=True)
@@ -76,7 +78,8 @@ def preflight() -> list[str]:
 
 
 def cmd_run() -> None:
-    from app import instagram, pipeline
+    from app import commands, instagram, pipeline, posting, telegram
+    from app.common import BUSY_FILE, CHANNELS
 
     while problems := preflight():
         print("=" * 60)
@@ -88,8 +91,6 @@ def cmd_run() -> None:
         time.sleep(600)
     print("[run] settings OK", flush=True)
     try:
-        from app import telegram
-        from app.pipeline import BUSY_FILE
         if BUSY_FILE.exists():  # 재시작 때문에 끊긴 작업이 있었으면 알려준다
             interrupted = BUSY_FILE.read_text(errors="ignore") or "작업"
             BUSY_FILE.unlink(missing_ok=True)
@@ -98,22 +99,23 @@ def cmd_run() -> None:
     except Exception as e:
         print(f"[warn] telegram start message failed: {e}", flush=True)
 
-    print(f"[run] channels: {', '.join(pipeline.CHANNELS)}", flush=True)
+    print(f"[run] channels: {', '.join(CHANNELS)}", flush=True)
     last_tick = 0.0
     while True:
         try:
-            pipeline.handle_updates()  # 롱폴링(최대 25초 대기)
+            commands.handle_updates()  # 롱폴링(최대 25초 대기)
         except Exception:
             traceback.print_exc()
             time.sleep(5)
         if time.time() - last_tick >= 60:
             last_tick = time.time()
             try:
-                pipeline.scheduled_work()
-                pipeline.publish_due()
-                pipeline.performance_due()
-                for ch in pipeline.CHANNELS.values():
-                    instagram.refresh_token_if_needed(ch)
+                pipeline.scheduled_work()   # 수집 시간이면 새 글 만들기(지금은 /collect 로만)
+                posting.tick()              # 자동 게시(전달 모드에서는 아무것도 안 함)
+                pipeline.daily_work()       # 매일 상태 알림·정리·백업, 주간 리포트
+                for ch in CHANNELS.values():
+                    if os.getenv(ch.ig_token_env):  # 인스타 토큰을 넣었을 때만
+                        instagram.refresh_token_if_needed(ch)
             except Exception:
                 traceback.print_exc()
 
@@ -134,19 +136,6 @@ def cmd_preview(source: str | None, script_path: str | None, channel_name: str |
     print("\n--- 캡션 ---\n" + writer.full_caption(script))
 
 
-def cmd_collect(channel_name: str) -> None:
-    from app import collector
-    from app.config import load_channels
-
-    ch = load_channels()[channel_name]
-    items, failed = collector.fetch_candidates(ch)
-    print(f"후보 {len(items)}개, 실패한 피드 {len(failed)}개")
-    for f in failed:
-        print("  실패:", f)
-    for it in collector.pick(ch, items, ch.per_collect):
-        print(f"- [{it['source_name']}] {it['title']}\n  {it['url']}")
-
-
 def cmd_report() -> None:
     from app import performance
     from app.config import load_channels
@@ -158,14 +147,6 @@ def cmd_report() -> None:
         print(performance.report(ch))
 
 
-def cmd_quota() -> None:
-    from app import instagram
-    from app.config import load_channels
-
-    for ch in load_channels().values():
-        print(ch.name, instagram.publishing_quota(ch))
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -174,9 +155,6 @@ if __name__ == "__main__":
     p.add_argument("source", nargs="?")
     p.add_argument("--script")
     p.add_argument("--channel")
-    c = sub.add_parser("collect")
-    c.add_argument("channel")
-    sub.add_parser("quota")
     sub.add_parser("report")
     args = parser.parse_args()
     if args.cmd == "run":
@@ -185,9 +163,5 @@ if __name__ == "__main__":
         if not args.source and not args.script:
             parser.error("원본 파일 경로나 --script 를 지정하세요")
         cmd_preview(args.source, args.script, args.channel)
-    elif args.cmd == "collect":
-        cmd_collect(args.channel)
     elif args.cmd == "report":
         cmd_report()
-    elif args.cmd == "quota":
-        cmd_quota()

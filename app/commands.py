@@ -1,0 +1,346 @@
+"""텔레그램으로 받은 명령·버튼·글을 처리한다.
+
+- 명령은 COMMANDS 표에 있다(/collect, /tip, /status, /health ...). /help 로 목록을 볼 수 있다.
+- 버튼: [다시 쓰기] → 답장으로 받은 요청을 반영해 다시 만든다, [버리기]
+  자동 게시 모드(DELIVERY_ONLY=off)일 때만: [승인] [지금 게시] [유튜브 쇼츠 업로드]
+- 명령이 아닌 긴 글은 새 이야기 재료로 접수한다(첫 줄 = 제목, '---' 아래 = 댓글, 첫 줄에 '#채널이름' 으로 채널 지정).
+"""
+from __future__ import annotations
+
+import json
+import re
+
+from . import db, ingest, instagram, maintenance, performance, planner, posting, telegram, voice, youtube
+from .common import CHANNELS, background
+from .config import DATA_DIR
+from .pipeline import prepare, prepare_new, run_collect, voice_sample
+
+
+def handle_updates() -> None:
+    for u in telegram.get_updates():
+        if "callback_query" in u:
+            _handle_button(u["callback_query"])
+        elif "message" in u:
+            _handle_message(u["message"])
+
+
+# ---------- 버튼 ----------
+
+def _handle_button(cb: dict) -> None:
+    action, _, raw_id = cb.get("data", "").partition(":")
+    if action == "noop" or not raw_id.isdigit():
+        telegram.answer_callback(cb["id"], "")
+        return
+    post_id = int(raw_id)
+    row = db.get(post_id)
+    msg_id = cb["message"]["message_id"]
+    if not row:
+        telegram.answer_callback(cb["id"], "없는 글이에요")
+        return
+    if action == "rewrite":
+        telegram.answer_callback(cb["id"], "수정 요청을 답장으로 보내주세요")
+        ask = telegram.send_text(
+            f"#{post_id} 어떻게 고칠까요? 이 메시지에 답장으로 보내주세요.\n(그냥 다시 쓰려면 '다시'라고 답장)",
+            reply_markup={"force_reply": True},
+        )
+        db.kv_set(f"feedback_msg:{ask['message_id']}", str(post_id))
+        telegram.clear_buttons(msg_id, "✏️ 재작성 요청됨")
+    elif action == "discard":
+        db.update(post_id, status="discarded", source="{}", script=None)  # 원문은 지움
+        telegram.answer_callback(cb["id"], "폐기했어요")
+        telegram.clear_buttons(msg_id, "🗑 폐기됨")
+    # 아래는 자동 게시 모드에서만 나오는 버튼
+    elif action == "approve":
+        db.update(post_id, status="approved")
+        telegram.answer_callback(cb["id"], "승인했어요. 다음 게시 시간에 올라갑니다.")
+        telegram.clear_buttons(msg_id, "✅ 승인됨(예약)")
+    elif action == "now":
+        if posting.publish_lock.locked():
+            telegram.answer_callback(cb["id"], "다른 글을 게시하는 중이에요. 잠시 뒤 다시 눌러 주세요.")
+            return
+        telegram.answer_callback(cb["id"], "게시를 시작합니다")
+        telegram.clear_buttons(msg_id, "🚀 게시 중")
+        posting.publish_now(post_id)
+    elif action in ("yt", "ytfile"):
+        telegram.answer_callback(cb["id"], "유튜브 쇼츠 준비 중…")
+        posting.youtube_button(post_id, upload=(action == "yt"))
+
+
+# ---------- 명령 ----------
+
+def _arg(text: str) -> str:
+    """'/명령 나머지' 에서 나머지."""
+    return text.partition(" ")[2].strip()
+
+
+def _post_id_arg(text: str) -> int | None:
+    a = _arg(text).split()
+    return int(a[0]) if a and a[0].isdigit() else None
+
+
+def cmd_help(text: str) -> None:
+    lines = [
+        "📌 쓰는 법",
+        "/collect 새 이야기 1편 만들기 (3~10분, 완성되면 사진·영상·캡션이 와요)",
+        "/tip 주제 원하는 주제로 1편 만들기 (예: /tip 첫 등원날 아빠의 눈물)",
+        "이야기 재료를 길게 써서 보내도 그걸로 만들어요 (첫 줄 = 제목)",
+        "",
+        "🔧 확인",
+        "/status 만든 글 현황",
+        "/health 서버 상태·저장공간",
+        "/version 적용된 버전",
+        "/report 최근 7일 인스타 성과 (/report 30 처럼 기간 지정)",
+        "/igcheck 인스타 연결 점검",
+        "/whereami 봇이 돌고 있는 서버",
+        "",
+        "🎙 목소리(지금은 꺼져 있음)",
+        "/voice 글번호 그 글 릴스에 목소리 입힌 샘플 받기",
+        "/voicepin 글번호 마음에 든 목소리 배역 고정",
+    ]
+    if not posting.delivery_only():
+        lines += ["", "🚀 자동 게시", "/auto on·off 자동 예약", "/pause · /resume 게시 전체 멈추기·다시 켜기",
+                  "/retry 글번호 다시 게시", "/youtube 유튜브 연결", "/ytauto on·off 유튜브 쇼츠 자동 게시"]
+    if len(CHANNELS) > 1:
+        lines += ["", f"채널 지정: 글 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})"]
+    telegram.send_text("\n".join(lines))
+
+
+def _collect_channels() -> list[str]:
+    return [n for n, c in CHANNELS.items() if c.sources or c.topics]
+
+
+def cmd_collect(text: str) -> None:
+    names = _collect_channels()
+    want = _arg(text)
+    name = want if want in names else (names[0] if names else None)
+    if not name:
+        telegram.send_text("자동 수집 소스가 있는 채널이 없어요.")
+        return
+
+    def job():
+        run_collect(CHANNELS[name])
+        prepare_new()
+    if background("콘텐츠 만들기", job):
+        telegram.send_text(f"[{CHANNELS[name].display_name}] 새 콘텐츠 준비 시작 (3~10분 걸려요. 그동안 다른 명령도 돼요)")
+    else:
+        telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
+
+
+def cmd_tip(text: str) -> None:
+    idea = _arg(text)
+    name = next((n for n, c in CHANNELS.items() if c.topics), None)
+    if not name or len(idea) < 4:
+        telegram.send_text("사용법: /tip 만들고 싶은 주제 (예: /tip 첫 등원날 아빠의 눈물)")
+        return
+
+    def job():
+        ids, _ = planner.plan(CHANNELS[name], 1, idea=idea)
+        if ids:
+            telegram.send_text(f"#{ids[0]} 주제 접수했어요. 카드 만드는 중…")
+            prepare(ids[0])
+        else:
+            telegram.send_text("이미 같은 제목의 글이 있어서 만들지 않았어요. 조금 다르게 적어 주세요.")
+    if background("주제 카드 만들기", job):
+        telegram.send_text("주제를 기획하고 있어요…")
+    else:
+        telegram.send_text("지금 카드를 만드는 중이에요. 끝나면 다시 보내주세요.")
+
+
+def cmd_status(text: str) -> None:
+    lines = []
+    for name, ch in CHANNELS.items():
+        if posting.delivery_only():
+            lines.append(f"{name} (텔레그램 전달): 보낸 글 {len(db.by_status('delivered', name))} · "
+                         f"실패 {len(db.by_status('failed', name))}")
+        else:
+            counts = {s: len(db.by_status(s, name)) for s in ("pending_review", "approved", "failed")}
+            mode = "자동 게시" if posting.auto_mode(ch) else "승인 후 게시"
+            lines.append(f"{name} ({mode}): 검수대기 {counts['pending_review']} · 예약 {counts['approved']} · "
+                         f"실패 {counts['failed']}")
+    telegram.send_text("\n".join(lines))
+
+
+def cmd_health(text: str) -> None:
+    telegram.send_text(maintenance.status_text(CHANNELS))
+
+
+def cmd_version(text: str) -> None:
+    vf = DATA_DIR / "version.txt"
+    telegram.send_text(f"지금 적용된 버전: {vf.read_text(encoding='utf-8').strip()}" if vf.exists() else
+                       "자동 업데이트가 아직 설치되지 않았어요. 서버에서 설치 명령을 한 번 실행해 주세요.")
+
+
+def cmd_report(text: str) -> None:
+    a = _arg(text)
+    days = int(a) if a.isdigit() else 7
+    errors = performance.collect(CHANNELS, force=True)
+    for ch in CHANNELS.values():
+        telegram.send_text(performance.report(ch, days))
+    if errors:
+        telegram.send_text("일부 성과를 못 가져왔어요:\n" + "\n".join(errors[:3]))
+
+
+def cmd_igcheck(text: str) -> None:
+    for ch in CHANNELS.values():
+        telegram.send_text(instagram.diagnose(ch))
+
+
+def cmd_whereami(text: str) -> None:
+    from . import whereami
+    telegram.send_text(whereami.report())
+
+
+def cmd_voice(text: str) -> None:
+    post_id = _post_id_arg(text) or db.latest_with_video()
+    if post_id:
+        voice_sample(post_id)
+    else:
+        telegram.send_text("사용법: /voice 글번호 (그 글의 릴스에 목소리를 입힌 샘플을 보내드려요)")
+
+
+def cmd_voicepin(text: str) -> None:
+    pid = _post_id_arg(text)
+    row = db.get(pid) if pid else None
+    cast = json.loads(row["script"]).get("voice_cast") if row and row["script"] else None
+    if cast:
+        roster = voice.pin_roster(cast)
+        telegram.send_text("이 배역을 고정했어요. 다음 글부터 같은 역할은 이 목소리로 읽어요:\n" +
+                           "\n".join(f"· {w}: {n}" for w, n in roster.items()))
+    else:
+        telegram.send_text("현재 고정 배역:\n" + "\n".join(f"· {w}: {n}" for w, n in voice.get_roster().items()) +
+                           "\n\n마음에 든 릴스의 배역으로 바꾸려면 /voicepin 글번호")
+
+
+# --- 자동 게시 관련(전달 모드에서는 안내만) ---
+
+def cmd_pause(text: str) -> None:
+    db.kv_set("posting_paused", "1")
+    db.kv_set("retry_post", "")
+    telegram.send_text("⏸ 인스타·유튜브 게시를 모두 멈췄어요(예약·재시도 포함). 다시 켜려면 /resume")
+
+
+def cmd_resume(text: str) -> None:
+    if posting.delivery_only():
+        telegram.send_text("지금은 '텔레그램 전달 모드'라 봇이 직접 게시하지 않아요. 받은 파일로 인스타 앱에서 올려 주세요.")
+        return
+    db.kv_set("posting_paused", "0")
+    telegram.send_text("▶️ 게시를 다시 켰어요. 예약된 글은 게시 시간에 올라가요. 멈추려면 /pause")
+
+
+def cmd_auto(text: str) -> None:
+    arg = _arg(text).lower()
+    for ch in CHANNELS.values():
+        if arg in ("on", "off", "켜", "꺼"):
+            db.kv_set(f"auto:{ch.name}", "on" if arg in ("on", "켜") else "off")
+    on = all(posting.auto_mode(ch) for ch in CHANNELS.values())
+    telegram.send_text(
+        ("🤖 자동 게시 켜짐: 만든 글이 미리보기와 함께 바로 예약되고, 게시 시간에 자동으로 올라가요.\n"
+         "올리기 싫은 글은 미리보기의 '취소' 버튼을 누르세요.\n끄려면 /auto off")
+        if on else
+        "🙋 자동 게시 꺼짐: 글마다 승인 버튼을 눌러야 올라가요.\n켜려면 /auto on")
+
+
+def cmd_retry(text: str) -> None:
+    pid = _post_id_arg(text)
+    if not pid or not db.get(pid):
+        telegram.send_text("사용법: /retry 글번호")
+        return
+    if instagram.rate_limited_now():
+        telegram.send_text("지금은 인스타 호출 한도에 걸려 있어요. 풀리면 자동으로 다시 올라가요.")
+        return
+    telegram.send_text(f"#{pid} 다시 게시합니다")
+    posting.publish(pid)
+
+
+def cmd_youtube(text: str) -> None:
+    arg = _arg(text)
+    if not youtube.configured():
+        telegram.send_text("서버 .env 에 YT_CLIENT_ID 와 YT_CLIENT_SECRET 을 먼저 넣어야 해요. Claude 대화의 안내를 봐 주세요.")
+    elif not arg:
+        telegram.send_text("1) 아래 링크를 열고 유튜브 채널 계정으로 로그인 → 허용(경고가 나오면 '고급' → '이동')\n"
+                           "2) '사이트에 연결할 수 없음' 화면이 나오면 정상이에요. 그 화면의 주소창 주소 전체를 복사해서\n"
+                           "3) /youtube 복사한주소  처럼 보내 주세요.\n\n" + youtube.auth_url())
+    else:
+        try:
+            youtube.finish_auth(arg)
+            telegram.send_text("✅ 유튜브 연결 완료! 이제 인스타 게시 시간에 쇼츠도 자동으로 올라가요(끄기 /ytauto off).\n"
+                               "구글 감사 전에는 올린 영상이 '비공개'로 잠겨요. 감사 신청은 Claude 대화의 안내를 봐 주세요.")
+        except Exception as e:
+            telegram.send_text(f"연결 실패: {e}\n/youtube 로 처음부터 다시 해 주세요.")
+
+
+def cmd_ytauto(text: str) -> None:
+    arg = _arg(text).lower()
+    if arg in ("on", "off"):
+        db.kv_set("yt_auto", arg)
+    state = "켜짐" if posting.yt_auto() else ("꺼짐" if youtube.connected() else "꺼짐(유튜브 연결 전)")
+    telegram.send_text(f"유튜브 쇼츠 자동 게시: {state}\n인스타 게시 시간에 쇼츠도 같이 올라가요. 끄기 /ytauto off · 켜기 /ytauto on")
+
+
+COMMANDS = {
+    "/start": cmd_help, "/help": cmd_help,
+    "/collect": cmd_collect, "/tip": cmd_tip,
+    "/status": cmd_status, "/health": cmd_health, "/version": cmd_version, "/report": cmd_report,
+    "/igcheck": cmd_igcheck, "/whereami": cmd_whereami,
+    "/voice": cmd_voice, "/voicepin": cmd_voicepin,
+    "/pause": cmd_pause, "/stop": cmd_pause, "/resume": cmd_resume,
+    "/auto": cmd_auto, "/retry": cmd_retry, "/youtube": cmd_youtube, "/ytauto": cmd_ytauto,
+}
+
+
+# ---------- 일반 메시지 ----------
+
+SECRET_PATTERNS = [
+    re.compile(r"^\s*[A-Z][A-Z0-9_]{2,}\s*=", re.M),          # .env 형식 줄
+    re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{30,}\b"),            # 텔레그램 봇 토큰
+    re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}"),                  # Claude 키
+    re.compile(r"\bIG[A-Za-z0-9]{100,}"),                     # 인스타 토큰
+]
+
+
+def _looks_like_secret(text: str) -> bool:
+    return any(p.search(text) for p in SECRET_PATTERNS)
+
+
+def _handle_message(msg: dict) -> None:
+    text = (msg.get("text") or "").strip()
+    reply_to = msg.get("reply_to_message", {}).get("message_id")
+    if reply_to and (pid := db.kv_get(f"feedback_msg:{reply_to}")):  # [다시 쓰기]에 단 답장
+        feedback = None if text in ("다시", "ㄱ") else text
+        telegram.send_text(f"#{pid} 다시 만드는 중…")
+        prepare(int(pid), feedback)
+        return
+    if text.startswith("/"):
+        name = text.split()[0].split("@")[0].lower()  # '/help@봇이름' 도 받는다
+        handler = COMMANDS.get(name)
+        if handler:
+            handler(text)
+        else:
+            telegram.send_text("모르는 명령이에요. /help 로 목록을 볼 수 있어요.")
+        return
+    if _looks_like_secret(text):
+        telegram.send_text(
+            "설정값(토큰·키)처럼 보이는 메시지라 기사로 처리하지 않았어요.\n"
+            "이 대화에 키를 보내면 안 돼요. 방금 메시지는 길게 눌러 삭제하고, 노출된 키는 재발급하는 걸 권해요."
+        )
+        return
+    if len(text) < 80:
+        telegram.send_text("글이 너무 짧아요. 제목과 본문을 함께 보내주세요. (/help)")
+        return
+    _accept_story(text)
+
+
+def _accept_story(text: str) -> None:
+    """붙여넣은 글을 새 글로 접수하고 바로 만든다."""
+    channel = next((n for n, c in CHANNELS.items() if not c.sources and not c.topics), next(iter(CHANNELS)))
+    first, _, rest = text.partition("\n")
+    if first.startswith("#") and first[1:].strip() in CHANNELS:
+        channel, text = first[1:].strip(), rest
+    source = ingest.parse_text(text)
+    source["body"] = source["body"] or source["title"]
+    post_id = db.insert_post(channel, ingest.source_key(source), source)
+    if not post_id:
+        telegram.send_text("이미 받은 글이에요.")
+        return
+    telegram.send_text(f"#{post_id} 접수했어요. 카드 만드는 중…")
+    prepare(post_id)

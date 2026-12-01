@@ -35,7 +35,6 @@ _openai_model: str | None = None
 
 def _openai_models() -> list[str]:
     """쓸 모델 후보 목록. .env 의 OPENAI_IMAGE_MODEL 이 있으면 그것부터."""
-    global _openai_model
     if _openai_model:
         return [_openai_model]
     first = (env("OPENAI_IMAGE_MODEL") or "").strip()
