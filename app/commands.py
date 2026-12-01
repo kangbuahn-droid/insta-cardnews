@@ -14,7 +14,7 @@ import re
 from . import db, images as imagegen, ingest, instagram, maintenance, performance, posting, telegram, voice, youtube
 from .common import CHANNELS, background
 from .config import DATA_DIR
-from .pipeline import (more_candidates, offer_candidates, pick_candidate, prepare, produce, revise,
+from .pipeline import (ai_animation, animation_for, more_candidates, offer_candidates, pick_candidate, prepare, produce, revise,
                        style_sample, voice_sample)
 
 
@@ -133,6 +133,8 @@ def cmd_help(text: str) -> None:
         "이야기 재료를 길게 써서 보내도 그걸로 만들어요 (첫 줄 = 제목)",
         "→ 대본이 먼저 와요. 읽고 ✏️ 고치기 또는 ✅ 그림 만들기",
         "/style 연필 스케치 같은 다른 그림체 샘플 받고 고르기",
+        "/anim 글번호 그 글 그림으로 움직이는 그림 영상 다시 받기",
+        "/aianim 글번호 그림 3컷을 AI로 실제로 움직이게(시험, 유료)",
         "",
         "🔧 확인",
         "/status 만든 글 현황",
@@ -190,6 +192,29 @@ def cmd_style(text: str) -> None:
     if background("그림체 샘플", lambda: style_sample(_post_id_arg(text))):
         telegram.send_text("🎨 같은 장면을 다른 그림체(연필 스케치 등)로 그려 보고 있어요. 그림체마다 3장씩, 5~10분 걸려요.\n"
                            "샘플이라 게시물은 바뀌지 않아요. 다 오면 마음에 드는 번호를 눌러 주세요.")
+    else:
+        telegram.send_text("다른 작업 중이에요. 끝나면 다시 보내 주세요.")
+
+
+def cmd_anim(text: str) -> None:
+    pid = _post_id_arg(text) or db.latest_with_video()
+    if not pid:
+        telegram.send_text("사용법: /anim 글번호 (그 글의 그림으로 움직이는 그림 영상을 만들어요)")
+    elif background("움직이는 그림 영상", lambda: animation_for(pid)):
+        telegram.send_text(f"#{pid} 움직이는 그림 영상 만드는 중… (1~2분)")
+    else:
+        telegram.send_text("다른 작업 중이에요. 끝나면 다시 보내 주세요.")
+
+
+def cmd_aianim(text: str) -> None:
+    from . import aivideo
+    if not aivideo.available():
+        telegram.send_text("AI 애니메이션은 서버 .env 에 GEMINI_API_KEY 가 있어야 해요. Claude 대화의 안내를 봐 주세요.")
+        return
+    pid = _post_id_arg(text)
+    if background("AI 애니메이션", lambda: ai_animation(pid)):
+        telegram.send_text(("#" + str(pid) if pid else "마지막 그림체 샘플") +
+                           " 그림 3컷을 AI로 움직이게 만드는 중… 컷마다 1~5분, 전부 5~15분 걸려요. (유료: 컷당 수백 원)")
     else:
         telegram.send_text("다른 작업 중이에요. 끝나면 다시 보내 주세요.")
 
@@ -328,7 +353,7 @@ def cmd_ytauto(text: str) -> None:
 
 COMMANDS = {
     "/start": cmd_help, "/help": cmd_help,
-    "/collect": cmd_collect, "/tip": cmd_tip, "/style": cmd_style,
+    "/collect": cmd_collect, "/tip": cmd_tip, "/style": cmd_style, "/anim": cmd_anim, "/aianim": cmd_aianim,
     "/status": cmd_status, "/health": cmd_health, "/version": cmd_version, "/report": cmd_report,
     "/igcheck": cmd_igcheck, "/whereami": cmd_whereami,
     "/voice": cmd_voice, "/voicepin": cmd_voicepin,

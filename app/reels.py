@@ -100,3 +100,57 @@ def make_video(channel: Channel, images: list[Path], mood: str, out: Path, bg: s
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", f"{total:.2f}", str(out)]
     subprocess.run(cmd, check=True)
     return out, music
+
+
+# ---------- 움직이는 그림 영상(글자 없이 AI 그림만) ----------
+
+ANIM_W, ANIM_H = 1080, 1350  # 인스타 피드·릴스 모두 잘 보이는 4:5
+
+
+def make_animation(images: list[Path], mood: str, out: Path, channel: Channel | None = None,
+                   sec: float = 3.5, fade: float = 0.8) -> Path:
+    """그림 원본들을 천천히 확대·이동시키며 부드럽게 넘기는 짧은 영상. 가로 그림은 흐린 배경 위에 얹는다."""
+    images = [p for p in images if p.exists()]
+    if not images:
+        raise RuntimeError("영상으로 만들 그림이 없어요")
+    n = len(images)
+    total = sec * n - fade * (n - 1)
+    mood = ((channel.extra.get("music_moods") if channel else None) or {}).get(mood, mood)
+    music = pick_music(mood, out.parent, seconds=total + 2)
+    frames = int(sec * FPS)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    for img in images:
+        cmd += ["-i", str(img)]
+    if music:
+        cmd += ["-stream_loop", "-1", "-i", str(music)]
+    W2, H2 = ANIM_W * 3 // 2, ANIM_H * 3 // 2
+    # 장마다 움직임을 바꾼다: 가운데로 확대 / 왼→오 이동 / 축소 / 오→왼 이동
+    moves = [
+        ("1+0.12*on/{f}", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+        ("1.10", "(iw-iw/zoom)*on/{f}", "ih/2-(ih/zoom/2)"),
+        ("1.12-0.12*on/{f}", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+        ("1.10", "(iw-iw/zoom)*(1-on/{f})", "ih/2-(ih/zoom/2)"),
+    ]
+    parts = []
+    for i in range(n):
+        z, x, y = (m.format(f=frames) for m in moves[i % len(moves)])
+        parts.append(
+            f"[{i}:v]split[a{i}][b{i}];"
+            f"[a{i}]scale={W2}:{H2}:force_original_aspect_ratio=increase,crop={W2}:{H2},boxblur=40:2,eq=brightness=-0.06[bg{i}];"
+            f"[b{i}]scale={W2}:{H2}:force_original_aspect_ratio=decrease[fg{i}];"
+            f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,setsar=1,"
+            f"zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={ANIM_W}x{ANIM_H}:fps={FPS},format=yuv420p[v{i}]")
+    last, offset = "v0", 0.0
+    for i in range(1, n):
+        offset += sec - fade
+        parts.append(f"[{last}][v{i}]xfade=transition=fade:duration={fade}:offset={offset:.2f}[x{i}]")
+        last = f"x{i}"
+    if music:
+        parts.append(f"[{n}:a]atrim=0:{total:.2f},afade=t=in:d=1,afade=t=out:st={total - 1.5:.2f}:d=1.5,volume=0.8[aout]")
+    cmd += ["-filter_complex", ";".join(parts), "-map", f"[{last}]"]
+    if music:
+        cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "128k", "-ar", "48000"]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", str(FPS),
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", f"{total:.2f}", str(out)]
+    subprocess.run(cmd, check=True)
+    return out

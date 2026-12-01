@@ -255,3 +255,18 @@ def test_send_art_originals(sent, tmp_path):
     pipeline._send_art(1, script)
     methods = [m for m, _ in sent]
     assert methods == ["sendMediaGroup", "sendMediaGroup"]
+
+
+def test_animation_and_aianim_commands(sent, monkeypatch):
+    ran = []
+    monkeypatch.setattr(commands, "background", lambda name, fn: ran.append(name) or True)
+    commands._handle_message({"text": "/anim 3"})
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    commands._handle_message({"text": "/aianim 3"})
+    assert ran == ["움직이는 그림 영상"] and "GEMINI_API_KEY" in texts(sent)
+
+
+def test_aivideo_finds_video_anywhere():
+    from app import aivideo
+    data = {"id": "x", "steps": [{"content": [{"type": "text"}, {"type": "video", "data": "AAA"}]}]}
+    assert aivideo._find_video(data)["data"] == "AAA" and aivideo._find_video({"id": "x"}) is None

@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import (collector, db, images as imagegen, ingest, maintenance, performance, planner, posting, reels,
+from . import (aivideo, collector, db, images as imagegen, ingest, maintenance, performance, planner, posting, reels,
                renderer, telegram, voice, writer, youtube)
 from .common import CHANNELS, background, notify, work_lock
 from .config import TZ, Channel, env
@@ -82,6 +82,7 @@ def produce(post_id: int) -> None:
         if posting.delivery_only():  # 기본: 완성본만 텔레그램으로 보내고, 게시는 사용자가 직접
             title = youtube.shorts_meta(script)["title"] if video else ""
             _send_art(post_id, script)
+            _send_animation(post_id, channel, script)
             msg_id = telegram.send_package(post_id, channel.display_name, images, caption, video, title, problems)
             db.update(post_id, status="delivered", review_message_id=msg_id)
         else:
@@ -95,13 +96,73 @@ def produce(post_id: int) -> None:
 
 def _send_art(post_id: int | str, script: dict, label: str = "") -> None:
     """AI 가 그린 그림 원본(글자 없는 그림)을 압축 없이 파일로 보낸다. 실패해도 계속."""
-    arts = [Path(s["image_file"]) for s in script.get("slides", []) if s.get("image_file")]
+    arts = _arts(script)
     if not arts:
         return
     try:
         telegram.send_documents(arts, f"🖼 {label or f'#{post_id}'} 그림 원본 {len(arts)}장 (글자 없는 원본 파일)")
     except Exception as e:
         print(f"[art] 원본 전송 실패: {e}", flush=True)
+
+
+def _arts(script: dict) -> list[Path]:
+    return [Path(s["image_file"]) for s in script.get("slides", []) if s.get("image_file")]
+
+
+def _send_animation(post_id: int | str, channel: Channel, script: dict, arts: list[Path] | None = None,
+                    label: str = "") -> None:
+    """그림 원본으로 '움직이는 그림 영상'(글자 없음)을 만들어 보낸다. 실패해도 계속."""
+    arts = arts if arts is not None else _arts(script)
+    if len(arts) < 2:
+        return
+    try:
+        out = reels.make_animation(arts, script.get("mood", "calm"), arts[0].parent.parent / "animation.mp4", channel)
+        telegram.send_video(out, f"🎞 {label or f'#{post_id}'} 움직이는 그림 영상 (글자 없이 그림만, {len(arts)}장)",
+                            name=f"animation-{post_id}.mp4")
+    except Exception as e:
+        traceback.print_exc()
+        notify(f"{label or f'#{post_id}'} 움직이는 그림 영상 실패: {e}")
+
+
+def animation_for(post_id: int) -> None:
+    """/anim: 이미 만든 글의 그림으로 움직이는 그림 영상만 다시 만든다."""
+    row = db.get(post_id)
+    script = json.loads(row["script"]) if row and row["script"] else {}
+    if not _arts(script):
+        telegram.send_text(f"#{post_id} 그림이 없어요. 그림까지 만든 글 번호를 보내 주세요.")
+        return
+    _send_animation(post_id, CHANNELS.get(row["channel"], next(iter(CHANNELS.values()))), script)
+
+
+AI_ANIM_PROMPT = ("Gently animate this hand-drawn illustration: {desc}. Subtle natural motion only "
+                  "(blinking, small gestures, breathing, hair and clothes moving slightly), slow gentle camera push-in. "
+                  "Keep exactly the same drawing style, line texture, characters and composition. No text, no captions. "
+                  "Soft quiet room sound, no music, no speech.")
+
+
+def ai_animation(post_id: int | None, cuts: int = 3) -> None:
+    """/aianim: 그림 몇 컷을 AI 영상 모델로 실제로 움직이게 만든 시험 영상(게시 안 됨)."""
+    row = db.get(post_id) if post_id else None
+    if row and row["script"]:
+        script, label = json.loads(row["script"]), f"#{post_id}"
+    else:  # 글번호가 없으면 마지막 그림체 샘플
+        sample = json.loads(db.kv_get("last_style_sample") or "{}")
+        script, label = sample.get("script") or {}, sample.get("label", "그림체 샘플")
+    slides = [s for s in script.get("slides", []) if s.get("image_file") and s["type"] == "content"][:cuts]
+    if not slides:
+        telegram.send_text("움직이게 할 그림이 없어요. 그림까지 만든 글 번호와 함께 보내 주세요. 예: /aianim 12")
+        return
+    out_dir = Path(slides[0]["image_file"]).parent.parent / "ai-anim"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    clips = []
+    for i, s in enumerate(slides, start=1):
+        clip = aivideo.animate(Path(s["image_file"]), AI_ANIM_PROMPT.format(desc=s.get("image", "")),
+                               out_dir / f"cut{i}.mp4", aspect="16:9")
+        clips.append(clip)
+        notify(f"🤖 AI 애니메이션 {i}/{len(slides)}컷 완성")
+    out = aivideo.join(clips, out_dir / "ai-animation.mp4")
+    telegram.send_video(out, f"🤖 {label} AI 애니메이션 시험 ({len(clips)}컷, 게시되지 않아요)",
+                        name=f"ai-animation-{post_id or 'sample'}.mp4")
 
 
 def _make_reel(post_id: int, channel: Channel, script: dict, images: list[Path]) -> tuple[Path | None, str]:
@@ -252,6 +313,7 @@ def style_sample(post_id: int | None = None) -> None:
     styles = imagegen.styles(channel)
     picks = [s for s in script["slides"] if s["type"] == "cover"][:1] + \
             [s for s in script["slides"] if s["type"] == "content"][:2]
+    all_arts, last = [], None
     for i, (name, prompt) in enumerate(styles.items()):
         if i == 0:
             continue  # 0번은 지금 쓰는 그림체
@@ -261,8 +323,13 @@ def style_sample(post_id: int | None = None) -> None:
         cards = renderer.render(channel, sample, f"sample-{key}")
         telegram.send_photos(cards)
         _send_art(key, sample, f"{i}번 {name}")
+        all_arts += _arts(sample)
+        last = sample
         notify(f"🎨 {i}번 그림체: {name} ({label}, 샘플이라 게시되지 않아요)"
                + (f"\n⚠️ {warnings[0]}" if warnings else ""))
+    _send_animation("sample", channel, script, all_arts, "그림체 샘플")
+    if last:  # /aianim 으로 이어서 시험할 수 있게
+        db.kv_set("last_style_sample", json.dumps({"script": last, "label": f"그림체 샘플({name})"}, ensure_ascii=False))
     telegram.send_style_choice(list(styles), imagegen.style_name(channel))
 
 
