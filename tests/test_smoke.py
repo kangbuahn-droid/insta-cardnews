@@ -243,3 +243,15 @@ def test_writer_uses_review_and_normalizes(monkeypatch):
     out = writer.write_script(CHANNELS["parenting"], {"title": "t", "body": "b"})
     assert out["review_fixes"] == ["x"] and "#육아" in out["hashtags"]
     assert "[작성 규칙]" in seen[0]["system"]
+
+
+def test_send_art_originals(sent, tmp_path):
+    arts = []
+    for i in range(12):
+        p = tmp_path / f"img{i:02d}.png"
+        p.write_bytes(b"png")
+        arts.append(p)
+    script = {"slides": [{"type": "content", "image_file": str(p)} for p in arts]}
+    pipeline._send_art(1, script)
+    methods = [m for m, _ in sent]
+    assert methods == ["sendMediaGroup", "sendMediaGroup"]

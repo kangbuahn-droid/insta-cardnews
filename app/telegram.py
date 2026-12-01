@@ -53,6 +53,25 @@ def send_photos(images: list[Path]) -> None:
     call("sendMediaGroup", files=files, http_timeout=120, chat_id=chat_id(), media=json.dumps(media))
 
 
+def send_documents(paths: list[Path], caption: str = "") -> None:
+    """그림 원본을 압축 없이 파일로(10개씩 묶어서). 캡션은 첫 묶음 마지막 파일에."""
+    paths = [p for p in paths if p.exists()]
+    for start in range(0, len(paths), 10):
+        chunk = paths[start:start + 10]
+        if len(chunk) == 1:
+            send_file(chunk[0], caption if start == 0 else "")
+            continue
+        media, files = [], {}
+        for i, path in enumerate(chunk):
+            key = f"doc{i}"
+            files[key] = (path.name, path.read_bytes(), "application/octet-stream")
+            item = {"type": "document", "media": f"attach://{key}"}
+            if start == 0 and i == len(chunk) - 1 and caption:
+                item["caption"] = caption[:1000]
+            media.append(item)
+        call("sendMediaGroup", files=files, http_timeout=180, chat_id=chat_id(), media=json.dumps(media))
+
+
 def send_video(video: Path, caption: str, name: str | None = None, **params) -> dict:
     return call("sendVideo", files={"video": (name or video.name, video.read_bytes(), "video/mp4")}, http_timeout=180,
                 chat_id=chat_id(), caption=caption[:1000], supports_streaming="true", **params)

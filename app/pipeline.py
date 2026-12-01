@@ -81,6 +81,7 @@ def produce(post_id: int) -> None:
         caption = writer.full_caption(script)
         if posting.delivery_only():  # 기본: 완성본만 텔레그램으로 보내고, 게시는 사용자가 직접
             title = youtube.shorts_meta(script)["title"] if video else ""
+            _send_art(post_id, script)
             msg_id = telegram.send_package(post_id, channel.display_name, images, caption, video, title, problems)
             db.update(post_id, status="delivered", review_message_id=msg_id)
         else:
@@ -90,6 +91,17 @@ def produce(post_id: int) -> None:
         traceback.print_exc()
         db.update(post_id, status="failed", error=str(e))
         notify(f"#{post_id} 카드 생성 실패: {e}")
+
+
+def _send_art(post_id: int | str, script: dict, label: str = "") -> None:
+    """AI 가 그린 그림 원본(글자 없는 그림)을 압축 없이 파일로 보낸다. 실패해도 계속."""
+    arts = [Path(s["image_file"]) for s in script.get("slides", []) if s.get("image_file")]
+    if not arts:
+        return
+    try:
+        telegram.send_documents(arts, f"🖼 {label or f'#{post_id}'} 그림 원본 {len(arts)}장 (글자 없는 원본 파일)")
+    except Exception as e:
+        print(f"[art] 원본 전송 실패: {e}", flush=True)
 
 
 def _make_reel(post_id: int, channel: Channel, script: dict, images: list[Path]) -> tuple[Path | None, str]:
@@ -248,6 +260,7 @@ def style_sample(post_id: int | None = None) -> None:
         warnings = imagegen.for_script(channel, sample, renderer.out_dir(channel, f"sample-{key}") / "art", style=prompt)
         cards = renderer.render(channel, sample, f"sample-{key}")
         telegram.send_photos(cards)
+        _send_art(key, sample, f"{i}번 {name}")
         notify(f"🎨 {i}번 그림체: {name} ({label}, 샘플이라 게시되지 않아요)"
                + (f"\n⚠️ {warnings[0]}" if warnings else ""))
     telegram.send_style_choice(list(styles), imagegen.style_name(channel))
