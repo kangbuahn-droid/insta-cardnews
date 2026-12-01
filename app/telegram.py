@@ -78,6 +78,32 @@ def send_review(post_id: int, channel_name: str, images: list[Path], caption: st
     return msg["message_id"]
 
 
+def send_package(post_id: int, channel_name: str, images: list[Path], caption: str,
+                 video: Path | None = None, shorts_title: str = "", problems: list[str] | None = None) -> int:
+    """직접 올릴 수 있게 완성본을 보낸다: 카드 사진 → 릴스 영상 → 복사용 캡션 → 버튼."""
+    send_text(f"📦 [{channel_name}] #{post_id} 완성본이 도착했어요\n"
+              "① 카드 사진 ② 릴스·쇼츠 영상 ③ 복사용 글 순서로 보내요.\n"
+              "사진·영상은 길게 눌러 '저장'하고, 인스타 앱에서 올리면서 음악을 골라 주세요."
+              + (f"\n⚠️ {', '.join(problems)}" if problems else ""))
+    media, files = [], {}
+    for i, path in enumerate(images[:10]):
+        key = f"img{i}"
+        files[key] = (path.name, path.read_bytes(), "image/jpeg")
+        media.append({"type": "photo", "media": f"attach://{key}"})
+    call("sendMediaGroup", files=files, http_timeout=120, chat_id=chat_id(), media=json.dumps(media))
+    if video:
+        call("sendVideo", files={"video": (f"reels-{post_id}.mp4", video.read_bytes(), "video/mp4")}, http_timeout=180,
+             chat_id=chat_id(), caption="② 릴스·쇼츠 영상 (인스타 릴스와 유튜브 쇼츠에 같이 쓰면 돼요)", supports_streaming="true")
+    send_text("③ 인스타 캡션 (길게 눌러 복사)\n\n" + caption)
+    if shorts_title:
+        send_text("유튜브 쇼츠 제목 (복사용)\n\n" + shorts_title)
+    keyboard = {"inline_keyboard": [[{"text": "✏️ 다시 쓰기", "callback_data": f"rewrite:{post_id}"},
+                                     {"text": "🗑 버리기", "callback_data": f"discard:{post_id}"}]]}
+    msg = send_text(f"#{post_id} 마음에 안 들면 다시 쓰게 할 수 있어요. 다시 쓸 때 원하는 점을 같이 보내도 돼요.",
+                    reply_markup=keyboard)
+    return msg["message_id"]
+
+
 def get_updates() -> list[dict]:
     offset = int(db.kv_get("tg_offset") or 0)
     # timeout = 텔레그램 롱폴링 대기 시간(초)

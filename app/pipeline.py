@@ -121,7 +121,11 @@ def prepare(post_id: int, feedback: str | None = None) -> None:
         if "reels" in channel.formats and not video:
             problems.append("릴스 영상 없음")
         caption = writer.full_caption(script)
-        if not channel.review:
+        if delivery_only():  # 텔레그램으로 완성본만 보내고, 게시는 사용자가 직접
+            title = youtube.shorts_meta(script)["title"] if video else ""
+            msg_id = telegram.send_package(post_id, channel.display_name, images, caption, video, title, problems)
+            db.update(post_id, status="delivered", review_message_id=msg_id)
+        elif not channel.review:
             db.update(post_id, status="approved")
         elif auto_mode(channel) and not problems:
             db.update(post_id, status="approved")
@@ -187,9 +191,15 @@ def prepare_new() -> None:
 _publish_lock = threading.Lock()  # 같은 글이 두 번 올라가지 않게 게시는 한 번에 하나씩
 
 
+def delivery_only() -> bool:
+    """텔레그램 전달 모드(2026-12-01 사용자 결정): 인스타·유튜브에 자동으로 올리지 않고 완성본만 텔레그램으로 보낸다.
+    .env 에 DELIVERY_ONLY=off 를 넣어야만 자동 게시 기능이 다시 살아난다."""
+    return (os.getenv("DELIVERY_ONLY") or "on").lower() != "off"
+
+
 def posting_paused() -> bool:
-    """게시 전체 멈춤. 기본은 멈춤(2026-12-01 사용자 요청). /resume 으로 다시 켠다."""
-    return (db.kv_get("posting_paused") or "1") == "1"
+    """게시 전체 멈춤. 전달 모드면 항상 멈춤. 아니면 /pause · /resume."""
+    return delivery_only() or (db.kv_get("posting_paused") or "1") == "1"
 
 
 def publish(post_id: int) -> None:
@@ -577,6 +587,9 @@ def _handle_message(msg: dict) -> None:
         telegram.send_text("⏸ 인스타·유튜브 게시를 모두 멈췄어요(예약·재시도 포함). 다시 켜려면 /resume")
         return
     if text.startswith("/resume"):
+        if delivery_only():
+            telegram.send_text("지금은 '텔레그램 전달 모드'라 봇이 직접 게시하지 않아요. 받은 파일로 인스타 앱에서 올려 주세요.")
+            return
         db.kv_set("posting_paused", "0")
         telegram.send_text("▶️ 게시를 다시 켰어요. 예약된 글은 게시 시간에 올라가요. 멈추려면 /pause")
         return
