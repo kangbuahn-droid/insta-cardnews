@@ -3,11 +3,8 @@ from __future__ import annotations
 
 import json
 
-import anthropic
-
+from . import llm
 from .config import Channel, env
-
-MODEL = env("CLAUDE_MODEL", "claude-opus-5-5")
 
 SCRIPT_SCHEMA = {
     "type": "object",
@@ -69,8 +66,8 @@ LAYOUT_RULES = """
 """
 
 
-def _client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(api_key=env("ANTHROPIC_API_KEY"))
+def _system(channel: Channel) -> str:
+    return channel.persona + "\n[작성 규칙]\n" + (channel.write_rules or DEFAULT_WRITE_RULES) + LAYOUT_RULES
 
 
 def write_script(channel: Channel, source: dict, feedback: str | None = None) -> dict:
@@ -86,22 +83,13 @@ def write_script(channel: Channel, source: dict, feedback: str | None = None) ->
     if feedback:
         user += f"\n[이전 결과에 대한 수정 요청]\n{feedback}\n"
 
-    response = _client().beta.messages.create(
-        model=MODEL,
-        max_tokens=8000,
-        system=channel.persona + "\n[작성 규칙]\n" + (channel.write_rules or DEFAULT_WRITE_RULES) + LAYOUT_RULES,
-        messages=[{"role": "user", "content": user}],
-        output_config={"effort": env("WRITER_EFFORT", "high"), "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
-        # 안전 분류기가 거절하면 서버가 다른 모델로 자동 재시도
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-    )
-    if response.stop_reason == "refusal":
-        raise RuntimeError("모델이 이 글의 작성을 거절했습니다(민감한 내용일 수 있음).")
-    if response.stop_reason == "max_tokens":
-        raise RuntimeError("응답이 길이 제한에 걸려 잘렸습니다.")
-    text = "".join(b.text for b in response.content if b.type == "text")
-    script = json.loads(text)
+    try:
+        script = llm.ask_json(user, SCRIPT_SCHEMA, system=_system(channel),
+                              effort=env("WRITER_EFFORT", "high"), max_tokens=8000)
+    except llm.Stopped as e:
+        if e.reason == "refusal":
+            raise RuntimeError("모델이 이 글의 작성을 거절했습니다(민감한 내용일 수 있음).") from None
+        raise RuntimeError("응답이 길이 제한에 걸려 잘렸습니다.") from None
     if (env("SCRIPT_REVIEW") or "on").lower() != "off":
         script = review_script(channel, script)
     _normalize(script, channel)
@@ -145,26 +133,18 @@ def review_script(channel: Channel, script: dict) -> dict:
     """완성된 대본을 한 번 더 검토해 고친다. 실패하면 원래 대본 그대로."""
     issues = _precheck(channel, script)
     try:
-        r = _client().beta.messages.create(
-            model=MODEL, max_tokens=10000,
-            system=channel.persona + "\n[작성 규칙]\n" + (channel.write_rules or DEFAULT_WRITE_RULES) + LAYOUT_RULES,
-            messages=[{"role": "user", "content": (
-                "아래 카드뉴스 대본을 게시 전에 꼼꼼히 검토하고, 문제가 있는 곳만 고친 최종 대본을 돌려줘라.\n"
-                "검토 항목: 맞춤법·띄어쓰기, 어색한 문장, 등장인물 호칭·나이·관계가 앞뒤로 같은지, 이야기 앞뒤 모순, "
-                "작성 규칙(장 수, 줄 수, 대사 형식 '말한 사람: 대사', 장면당 말풍선 개수, 한 줄 길이) 위반, "
-                "대사 속 행동 지문(괄호로 쓰거나 서술 줄로 뺄 것), 그림 설명(image)과 장면 내용이 맞는지, caption 마지막 줄 규칙.\n"
-                "그다음 편집자처럼 이야기 품질을 냉정하게 평가해라: 첫 장 궁금증, 장면마다 이야기가 나아가는지, 감정이 쌓이는지, "
-                "마지막 한 마디의 힘, 문장이 자연스러운 한국어인지, 채팅 줄임말·뜬금없는 문장이 없는지. "
-                "10점 만점에 8점이 안 되는 부분은 등장인물·줄거리 뼈대는 유지한 채 더 구체적이고 생생하게 다시 써라.\n"
-                "문제가 없는 부분은 그대로 두고 이야기의 재미·감동은 해치지 마라. fixes 에는 고친 내용을 한국어로 짧게(없으면 빈 목록).\n"
-                + ("\n[자동 점검에서 찾은 문제]\n" + "\n".join(f"- {x}" for x in issues) + "\n" if issues else "")
-                + "\n[대본 JSON]\n" + json.dumps(script, ensure_ascii=False))}],
-            output_config={"effort": "high", "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-        )
-        if r.stop_reason in ("refusal", "max_tokens"):
-            return script
-        data = json.loads("".join(b.text for b in r.content if b.type == "text"))
+        prompt = (
+            "아래 카드뉴스 대본을 게시 전에 꼼꼼히 검토하고, 문제가 있는 곳만 고친 최종 대본을 돌려줘라.\n"
+            "검토 항목: 맞춤법·띄어쓰기, 어색한 문장, 등장인물 호칭·나이·관계가 앞뒤로 같은지, 이야기 앞뒤 모순, "
+            "작성 규칙(장 수, 줄 수, 대사 형식 '말한 사람: 대사', 장면당 말풍선 개수, 한 줄 길이) 위반, "
+            "대사 속 행동 지문(괄호로 쓰거나 서술 줄로 뺄 것), 그림 설명(image)과 장면 내용이 맞는지, caption 마지막 줄 규칙.\n"
+            "그다음 편집자처럼 이야기 품질을 냉정하게 평가해라: 첫 장 궁금증, 장면마다 이야기가 나아가는지, 감정이 쌓이는지, "
+            "마지막 한 마디의 힘, 문장이 자연스러운 한국어인지, 채팅 줄임말·뜬금없는 문장이 없는지. "
+            "10점 만점에 8점이 안 되는 부분은 등장인물·줄거리 뼈대는 유지한 채 더 구체적이고 생생하게 다시 써라.\n"
+            "문제가 없는 부분은 그대로 두고 이야기의 재미·감동은 해치지 마라. fixes 에는 고친 내용을 한국어로 짧게(없으면 빈 목록).\n"
+            + ("\n[자동 점검에서 찾은 문제]\n" + "\n".join(f"- {x}" for x in issues) + "\n" if issues else "")
+            + "\n[대본 JSON]\n" + json.dumps(script, ensure_ascii=False))
+        data = llm.ask_json(prompt, REVIEW_SCHEMA, system=_system(channel), effort="high", max_tokens=10000)
         fixed = data["script"]
         if not fixed.get("slides") or fixed["slides"][0]["type"] != "cover":
             return script

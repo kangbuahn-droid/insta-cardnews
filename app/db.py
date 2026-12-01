@@ -1,7 +1,8 @@
 """SQLite 로 게시물 상태를 관리한다.
 
-상태 흐름: new → written → rendered → pending_review → approved → published
-            (실패 시 failed, 폐기 시 discarded)
+상태 흐름(기본, 텔레그램 전달 모드): new → written → rendered → delivered
+자동 게시 모드(DELIVERY_ONLY=off):    ... rendered → pending_review → approved → published
+실패 시 failed, 버리면 discarded
 """
 from __future__ import annotations
 

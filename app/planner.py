@@ -8,9 +8,8 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from . import db, ingest, performance
+from . import db, ingest, llm, performance
 from .config import Channel
-from .writer import MODEL, _client
 
 PLAN_SCHEMA = {
     "type": "object",
@@ -56,20 +55,15 @@ def plan(channel: Channel, k: int | None = None, idea: str | None = None) -> tup
     else:
         ask = (f"아래 분야에서 서로 다른 분야로 콘텐츠 {k}개를 기획해라.\n분야: {', '.join(channel.topics)}\n"
                f"오늘 날짜: {datetime.now():%Y-%m-%d}")
-    response = _client().beta.messages.create(
-        model=MODEL,
-        max_tokens=8000,
-        system=channel.persona + "\n" + channel.pick_rules + performance.learning_hint(channel),
-        messages=[{"role": "user", "content": (
+    try:
+        data = llm.ask_json(
             f"{ask}\n\n이미 다룬 주제(겹치지 말 것):\n{past}\n\n"
-            "title 은 저장하고 싶어지는 구체적인 제목. outline 은 기획 기준에 맞춰 단계·설정·예시·주의점을 10~15줄로 자세히.")}],
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": PLAN_SCHEMA}},
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-    )
-    if response.stop_reason in ("refusal", "max_tokens"):
-        return [], [f"주제 기획 실패({response.stop_reason})"]
-    ideas = json.loads("".join(b.text for b in response.content if b.type == "text"))["ideas"][:k]
+            "title 은 저장하고 싶어지는 구체적인 제목. outline 은 기획 기준에 맞춰 단계·설정·예시·주의점을 10~15줄로 자세히.",
+            PLAN_SCHEMA, system=channel.persona + "\n" + channel.pick_rules + performance.learning_hint(channel),
+            effort="medium", max_tokens=8000)
+    except llm.Stopped as e:
+        return [], [f"주제 기획 실패({e.reason})"]
+    ideas = data["ideas"][:k]
     ids, warnings = [], []
     for it in ideas:
         source = {"title": it["title"], "body": f"[분야] {it['category']}\n{it['outline']}", "comments": [],

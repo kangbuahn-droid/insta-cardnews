@@ -5,25 +5,9 @@ cd "$(dirname "$0")/.."
 DIR=$(pwd)
 chmod +x scripts/auto-update.sh
 
-# 카드에 찍히는 인스타 아이디를 .env 로 옮긴다(yaml 을 직접 고치면 업데이트와 충돌하므로).
+# 카드에 찍히는 인스타 아이디는 .env 의 CARD_HANDLE 로 정한다(yaml 을 직접 고치면 업데이트와 충돌하므로).
 if ! grep -qE '^CARD_HANDLE=.+' .env 2>/dev/null; then
-  handle=""
-  for ref in $(git stash list --format=%gd 2>/dev/null) HEAD; do
-    for f in channels/ai_tips.yaml channels/ai_news.yaml; do
-      h=$(git show "$ref:$f" 2>/dev/null | grep -E '^handle:' | head -1 | sed -E 's/^handle:[[:space:]]*"?([^"]*)"?.*/\1/')
-      if [ -n "$h" ] && [ "$h" != "@your_handle" ]; then handle=$h; break 2; fi
-    done
-  done
-  for f in channels/*.yaml; do  # 아직 치우지 않은 직접 수정도 확인
-    h=$(grep -E '^handle:' "$f" | head -1 | sed -E 's/^handle:[[:space:]]*"?([^"]*)"?.*/\1/')
-    if [ -z "$handle" ] && [ -n "$h" ] && [ "$h" != "@your_handle" ]; then handle=$h; fi
-  done
-  if [ -n "$handle" ]; then
-    printf '\nCARD_HANDLE=%s\n' "$handle" >> .env
-    echo "Card handle saved to .env: $handle"
-  else
-    echo "Card handle not found. Add a line like  CARD_HANDLE=@metafooo  to .env"
-  fi
+  echo "Card handle is not set. Add a line like  CARD_HANDLE=@baby_ssul  to .env"
 fi
 
 # cron 등록(중복 방지)
