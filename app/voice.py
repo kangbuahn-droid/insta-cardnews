@@ -170,10 +170,10 @@ def _read_wav(data: bytes) -> np.ndarray:
     return x
 
 
-def tc_tts(text: str, voice_id: str, prev: str = "", nxt: str = "") -> np.ndarray:
+def tc_tts(text: str, voice_id: str, prev: str = "", nxt: str = "", tempo: float | None = None) -> np.ndarray:
     body = {"voice_id": voice_id, "text": text, "model": _tc_model(), "language": "kor",
             "prompt": {"emotion_type": "smart", "previous_text": prev[-500:], "next_text": nxt[:500]},
-            "output": {"audio_format": "wav", "audio_tempo": float(env("VOICE_TEMPO", "1.05")), "volume": 100}}
+            "output": {"audio_format": "wav", "audio_tempo": tempo or float(env("VOICE_TEMPO", "1.05")), "volume": 100}}
     r = httpx.post(f"{TC_API}/v1/text-to-speech", headers=_tc_headers(), json=body, timeout=120)
     if r.status_code >= 400:
         hint = {401: " (API 키 확인)", 402: " (크레딧 부족)", 429: " (호출 한도, 잠시 뒤 다시)"}.get(r.status_code, "")

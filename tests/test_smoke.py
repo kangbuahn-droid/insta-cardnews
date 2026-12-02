@@ -53,9 +53,9 @@ def test_commands_answer(sent, cmd):
     assert sent, f"{cmd} 에 답이 없음"
 
 
-def test_help_hides_posting_commands_in_delivery_mode(sent):
+def test_help_is_about_shopping_shorts(sent):
     commands._handle_message({"text": "/help"})
-    assert "/collect" in texts(sent) and "/resume" not in texts(sent)
+    assert "쇼핑쇼츠" in texts(sent) and "/resume" not in texts(sent)
 
 
 def test_resume_refused_in_delivery_mode(sent):
@@ -75,7 +75,7 @@ def test_unknown_short_and_secret_messages(sent):
     commands._handle_message({"text": "안녕"})
     commands._handle_message({"text": "ANTHROPIC_API_KEY=sk-ant-abcdefghijklmnop"})
     t = texts(sent)
-    assert "모르는 명령" in t and "너무 짧아요" in t and "토큰·키" in t
+    assert "모르는 명령" in t and "영상을 보내면서" in t and "토큰·키" in t
 
 
 def test_parse_text():
@@ -132,7 +132,7 @@ def test_script_text_and_buttons(sent, monkeypatch):
 
 
 def test_candidates_pick_flow(sent, monkeypatch):
-    from app import llm, planner
+    from app import llm
     from app.common import CHANNELS
     monkeypatch.setattr(llm, "research", lambda *a, **k: ("메모", [{"title": "x", "url": "https://m.blog.naver.com/a"}]))
     cand = {"category": "감동", "title": f"후보{time.time()}", "pitch": "줄거리", "outline": "기획", "inspired_by": "맘카페"}
@@ -270,3 +270,80 @@ def test_aivideo_finds_video_anywhere():
     from app import aivideo
     data = {"id": "x", "steps": [{"content": [{"type": "text"}, {"type": "video", "data": "AAA"}]}]}
     assert aivideo._find_video(data)["data"] == "AAA" and aivideo._find_video({"id": "x"}) is None
+
+
+# ---------- 쇼핑쇼츠 ----------
+
+def _fake_shorts_script(prompt, schema, **k):
+    assert k.get("images"), "장면 사진을 같이 보내야 함"
+    return {"top_title": "남편이 청소\n담당 된 이유",
+            "cast": [{"speaker": "나레이터", "gender": "female", "age": "young", "tone": "밝게"},
+                     {"speaker": "할머니", "gender": "female", "age": "elder", "tone": "구수하게"}],
+            "lines": [{"speaker": "나레이터", "text": "이거 쓰고 (웃음) 남편이 청소 담당 됐어요", "emphasis": "청소 담당", "clip_start": 1},
+                      {"speaker": "할머니", "text": "아이고 또 부스러기네", "emphasis": "없는말", "clip_start": 99}],
+            "shorts_title": "제목", "caption": "설명", "hashtags": ["청소", "#살림"]}
+
+
+@pytest.fixture
+def small_video(tmp_path):
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg 없음")
+    p = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=15:d=4",
+                    "-pix_fmt", "yuv420p", str(p)], check=True)
+    return p
+
+
+def test_shopping_shorts_flow(sent, monkeypatch, small_video):
+    import shutil
+
+    import numpy as np
+
+    from app import llm, shorts
+    monkeypatch.setattr(shorts, "download", lambda fid, out: shutil.copy(small_video, out) and out)
+    monkeypatch.setattr(llm, "ask_json", _fake_shorts_script)
+    ran = []
+    monkeypatch.setattr(commands, "background", lambda name, fn: ran.append(name) or fn() or True)
+    commands._handle_message({"video": {"file_id": "F1", "file_unique_id": f"u{time.time()}", "file_size": 1000},
+                              "caption": "무선 미니 청소기\n한 손으로 쓰는 게 장점"})
+    pid = max(r["id"] for r in db.by_status("script_review", shorts.CHANNEL))
+    script = json.loads(db.get(pid)["script"])
+    # 괄호 지문·잘못된 강조·범위 밖 시각을 정리하고, '나레이터'는 내레이터로 맞춘다
+    assert script["lines"][0]["text"] == "이거 쓰고 남편이 청소 담당 됐어요" and script["lines"][0]["speaker"] == "내레이터"
+    assert script["lines"][1]["emphasis"] == "" and script["lines"][1]["clip_start"] <= 4
+    assert script["hashtags"] == ["#청소", "#살림"]
+    assert "할머니(여·노인)" in texts(sent) and "쇼츠 대본" in texts(sent)
+    # ✅ 영상 만들기
+    monkeypatch.setattr(shorts.voice, "available", lambda: True)
+    monkeypatch.setattr(shorts, "voice_clips", lambda sc: ([np.zeros(shorts.SR, dtype=np.float32)] * len(sc["lines"]), "내레이터: A"))
+    monkeypatch.setenv("SHORTS_MUSIC_VOLUME", "0")
+    commands._handle_button({"id": "1", "data": f"smake:{pid}", "message": {"message_id": 9}})
+    row = db.get(pid)
+    assert row["status"] == "delivered", row["error"]
+    assert Path(row["video"]).exists() and shorts.probe(Path(row["video"]))["width"] == 1080
+    assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
+
+
+def test_video_without_caption_asks_product(sent, monkeypatch):
+    from app import shorts
+    ran = []
+    monkeypatch.setattr(commands, "background", lambda name, fn: ran.append(name) or True)
+    commands._handle_message({"document": {"file_id": "F2", "mime_type": "video/mp4", "file_size": 10}})
+    assert "물품" in texts(sent) and not ran
+    commands._handle_message({"text": "접이식 빨래 건조대"})
+    assert ran == ["쇼츠 대본"]
+    row = db.get(max(r["id"] for r in db.by_status("new", shorts.CHANNEL)))
+    assert json.loads(row["source"])["product"] == "접이식 빨래 건조대"
+    commands._handle_message({"video": {"file_id": "F3", "file_size": 300 * 1024 * 1024}, "caption": "x"})
+    assert "너무 커요" in texts(sent)
+
+
+def test_shorts_subtitles(tmp_path):
+    from app import shorts
+    assert all(len(c) <= 30 for c in shorts.chunks("청소기 꺼내기 귀찮을 때, 이거 하나면 손에 들고 바로 끝나요 진짜로 정말 편해요"))
+    script = {"top_title": "위\n제목", "lines": [{"speaker": "내레이터", "text": "바로 끝", "emphasis": "끝"},
+                                               {"speaker": "아이", "text": "엄마 이거 뭐야", "emphasis": ""}]}
+    t = shorts.build_ass(script, [(0, 1), (1, 2)], 2.0, tmp_path / "s.ass").read_text(encoding="utf-8")
+    assert "Top,,0,0,0,,위\\N제목" in t and "\\c&H00F0FF&}끝" in t and "Who,,0,0,0,,아이" in t
