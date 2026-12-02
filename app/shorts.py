@@ -238,7 +238,10 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
   이 장면에는 at 을 두지 않는다.
 
 [그 밖]
-- top_title: 영상 내내 위쪽에 떠 있는 제목. 궁금증을 남기는 짧은 문구(최대 2줄, 줄바꿈은 \\n, 한 줄 12자 이하).
+- hook: 영상 내내 위쪽에 크게 떠 있는 두 줄 후킹 문구(첫 화면·커버 이미지에도 씀). 보는 사람이 누르고 싶게, 짧고 궁금하게.
+  line1: 흰 글씨. 상황·질문으로 시선 끌기, 9자 이하 (예: "아직도 손으로 긁어요?", "이게 의자야?", "냥이 급수기인데")
+  line2: 빨간 글씨. 반전·펀치라인, 9자 이하 (예: "이젠 버튼 하나로 끝!", "책상도 된다고??", "집사의 힐링템")
+- cover: 커버 이미지로 쓸 장면(영상 번호, 시각). 제품이 가장 잘, 크게, 매력적으로 보이고 글자가 박히지 않은 장면.
 - shorts_title: 영상 제목(40자 이하, 궁금증. 페이스북 릴스·유튜브 제목에 씀).
 - 플랫폼별 설명(posts.instagram / facebook / tiktok). 모두 아래 칸을 채운다. 광고 고지·구매 안내·계정 아이디는 프로그램이 붙이니 쓰지 마라.
   hook: 이모지 하나 + 공감 가는 질문 한 줄 (예: "❄️겨울철 자동차 성에, 아직도 손으로 긁으세요?")
@@ -254,7 +257,10 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
 SCHEMA = {
     "type": "object",
     "properties": {
-        "top_title": {"type": "string"},
+        "hook": {"type": "object", "properties": {"line1": {"type": "string"}, "line2": {"type": "string"}},
+                 "required": ["line1", "line2"], "additionalProperties": False},
+        "cover": {"type": "object", "properties": {"video": {"type": "integer"}, "t": {"type": "number"}},
+                  "required": ["video", "t"], "additionalProperties": False},
         "text_frames": {"type": "array", "items": {"type": "object", "properties": {
             "video": {"type": "integer"}, "t": {"type": "number"}},
             "required": ["video", "t"], "additionalProperties": False}},
@@ -277,7 +283,7 @@ SCHEMA = {
             "additionalProperties": False} for p in ("instagram", "facebook", "tiktok")},
             "required": ["instagram", "facebook", "tiktok"], "additionalProperties": False},
     },
-    "required": ["top_title", "text_frames", "segments", "lines", "comment_word", "shorts_title", "posts"],
+    "required": ["hook", "cover", "text_frames", "segments", "lines", "comment_word", "shorts_title", "posts"],
     "additionalProperties": False,
 }
 
@@ -391,7 +397,9 @@ def _spoken_sec(script: dict) -> float:
 
 def script_text(script: dict) -> str:
     many = len(script.get("videos") or [1]) > 1
-    out = [f"📌 위쪽 제목: {script['top_title'].replace(chr(10), ' / ')}", ""]
+    hook = script.get("hook") or {}
+    out = ([f"🔥 첫 화면 문구: {hook.get('line1', '')} / 🔴 {hook.get('line2', '')}"] if hook
+           else [f"📌 위쪽 제목: {script.get('top_title', '').replace(chr(10), ' / ')}"]) + [""]
     for ln in script["lines"]:
         where = "마지막" if ln.get("cta") else (f"영상{ln['video'] + 1} " if many else "") + f"{ln['at']:.0f}초~"
         out.append(f"🎙 {ln['text']}  ({where})")
@@ -590,6 +598,8 @@ Style: Sub,{FONT},80,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,10
 Style: Talk,{FONT},80,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,90,190,{SUB_V},1
 Style: Who,{FONT},44,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H00000000,-1,0,0,0,100,100,0,0,3,10,0,2,90,190,{SUB_V + 200},1
 Style: Top,{FONT},76,&H00111111,&H00111111,&H0000E1FF,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,90,190,{TOP_V},1
+Style: Hook1,{FONT},118,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,-3,0,1,11,6,8,45,45,{TOP_V - 10},1
+Style: Hook2,{FONT},128,&H002B23F0,&H002B23F0,&H00FFFFFF,&HA0000000,-1,0,0,0,100,100,-3,0,1,10,8,8,45,45,{TOP_V + 145},1
 Style: Ad,{FONT},34,&H40FFFFFF,&H40FFFFFF,&H80000000,&H00000000,0,0,0,0,100,100,0,0,1,1.5,0,7,70,70,{TOP_V - 70},1
 
 [Events]
@@ -599,7 +609,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if ad := ad_label():
         ev.append(f"Dialogue: 0,{_ass_time(0)},{_ass_time(total)},Ad,,0,0,0,,{_esc(ad)}")
     top = _esc(script.get("top_title", "")).replace("\n", "\\N").replace("\\n", "\\N")
-    if top:
+    ev += hook_events(script, 0, total)
+    if top and not script.get("hook"):
         ev.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(total)},Top,,0,0,0,,{top}")
     for ln, (start, end) in zip(script["lines"], timings):
         talk = ln["speaker"] != NARRATOR
@@ -622,6 +633,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return out
 
 
+def _fit(text: str, size: int, width: int = 980) -> str:
+    """한 줄에 들어가게 글자 폭을 줄인다(한글 한 글자 ≈ 글자 크기, 띄어쓰기·기호는 절반)."""
+    est = sum(size * (0.5 if ch in " ?!.,~" else 1.0) for ch in text)
+    scale = min(100, int(100 * width / est)) if est else 100
+    return ("{\\fscx%d}" % scale if scale < 100 else "") + _esc(text)
+
+
+def hook_events(script: dict, start: float, end: float) -> list[str]:
+    """위쪽 두 줄 후킹 문구: 흰 글씨(검은 테두리) + 빨간 글씨(흰 테두리)."""
+    hook = script.get("hook") or {}
+    ev = []
+    if hook.get("line1"):
+        ev.append(f"Dialogue: 4,{_ass_time(start)},{_ass_time(end)},Hook1,,0,0,0,,{_fit(hook['line1'], 118)}")
+    if hook.get("line2"):
+        ev.append(f"Dialogue: 4,{_ass_time(start)},{_ass_time(end)},Hook2,,0,0,0,,{_fit(hook['line2'], 128)}")
+    return ev
+
+
 # ---------- 영상 합치기 ----------
 
 def _layout(info: dict, k: int = 0) -> str:
@@ -632,6 +661,30 @@ def _layout(info: dict, k: int = 0) -> str:
             f"boxblur=12:2,scale={W}:{H},eq=brightness=-0.08[bg{k}];"
             f"[b{k}]scale={W}:{int(H * 0.62)}:force_original_aspect_ratio=decrease[fg{k}];"
             f"[bg{k}][fg{k}]overlay=(W-w)/2:(H-h)/2-60,setsar=1")
+
+
+def make_cover(post_id: int, script: dict, srcs: list[Path]) -> Path | None:
+    """커버 이미지: AI가 고른 장면(없으면 첫 구간 가운데) + 두 줄 후킹 문구. 인스타·틱톡 커버로 올리면 된다."""
+    if not script.get("hook"):
+        return None
+    d = work_dir(post_id)
+    cov = script.get("cover") or {}
+    k = int(cov.get("video", 1)) - 1
+    if not 0 <= k < len(srcs):
+        k = script["segments"][0]["video"]
+    t = float(cov.get("t", -1))
+    info = probe(srcs[k])
+    if not 0 <= t < info["duration"]:
+        sg = script["segments"][0]
+        k, t = sg["video"], (sg["start"] + sg["end"]) / 2
+        info = probe(srcs[k])
+    ass = build_ass({**script, "lines": []}, [], 5.0, d / "cover.ass")
+    ass_path = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    out = d / f"cover-{post_id}.jpg"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(srcs[k]),
+                    "-filter_complex", f"[0:v]{_layout(info)},subtitles='{ass_path}'[v]", "-map", "[v]",
+                    "-frames:v", "1", "-q:v", "2", str(out)], check=True)
+    return out if out.exists() else None
 
 
 def plan_timeline(script: dict, clips: list[np.ndarray]) -> tuple[list[float], list[tuple[float, float]], float]:
@@ -759,20 +812,28 @@ def produce(post_id: int) -> None:
         srcs = source_videos(post_id)
         clips, cast_note = voice_clips(script)
         out = render(post_id, script, clips, srcs)
+        try:
+            cover = make_cover(post_id, script, srcs)
+        except Exception as e:  # 커버가 안 돼도 영상은 보낸다
+            print(f"[cover] {e}")
+            cover = None
     except Exception as e:
         db.update(post_id, status="script_review", error=str(e)[:500])
         raise
     db.update(post_id, script=script, video=str(out), status="delivered")
-    deliver(post_id, product, script, out, cast_note)
+    deliver(post_id, product, script, out, cast_note, cover)
 
 
-def deliver(post_id: int, product: str, script: dict, video: Path, cast_note: str = "") -> None:
+def deliver(post_id: int, product: str, script: dict, video: Path, cast_note: str = "", cover: Path | None = None) -> None:
     size = video.stat().st_size / 1024 / 1024
     caption = f"🎬 #{post_id} [{product}] 쇼핑쇼츠 완성!" + (f"\n🎙 {cast_note}" if cast_note else "")
     if size < 49:
         telegram.send_video(video, caption, name=f"shorts-{post_id}.mp4")
     else:
         telegram.send_text(caption + f"\n⚠️ 영상이 {size:.0f}MB 라 텔레그램으로 못 보내요. 서버 {video} 에 있어요.")
+    if cover:
+        telegram.send_file(cover, "🖼 커버 이미지 (올릴 때 '커버 편집'에서 이 사진을 고르면 첫 화면이 돼요)",
+                           name=f"cover-{post_id}.jpg", mime="image/jpeg")
     telegram.send_text("📋 영상 제목 (길게 눌러 복사)\n\n" + script["shorts_title"])
     for key, name in PLATFORMS.items():
         telegram.send_text(f"📋 {name} 설명·해시태그 (길게 눌러 복사)\n\n" + caption_text(script, key))

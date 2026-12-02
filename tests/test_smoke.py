@@ -277,7 +277,8 @@ def test_aivideo_finds_video_anywhere():
 def _fake_shorts_script(prompt, schema, **k):
     assert k.get("images"), "장면 사진을 같이 보내야 함"
     two = "영상2" in prompt
-    return {"top_title": "남편이 청소\n담당 된 이유", "text_frames": [{"video": 1, "t": 2.5}],
+    return {"hook": {"line1": "아직도 손으로 치워요?", "line2": "이젠 한 번에 끝!"}, "cover": {"video": 1, "t": 1.0},
+            "text_frames": [{"video": 1, "t": 2.5}],
             "segments": [{"video": 1, "start": 0, "end": 3}, {"video": 2, "start": 1, "end": 4}] if two else [],
             "lines": [{"text": "이거 쓰고 (웃음) 남편이 청소 담당 됐어요", "emphasis": "청소 담당", "video": 1, "at": 0},
                       {"text": "부스러기도 한 번에", "emphasis": "없는말", "video": 2 if two else 1, "at": 1},
@@ -334,6 +335,7 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
     t = texts(sent)
     assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3 and t.count("댓글에 '먼지' 남겨주세요!") == 3
+    assert "sendDocument" in [m for m, _ in sent] and "커버 이미지" in t and "첫 화면 문구: 아직도 손으로 치워요?" in t
     assert t.count("👉 430번 검색!") == 3 and "🧹 무선 미니 청소기\n✓ 한 손으로 슥\n✓ 가벼운 무게" in t
     assert json.loads(db.get(pid)["source"])["notes"] == "한 손으로 쓰는 게 장점"
 
