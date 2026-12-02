@@ -31,7 +31,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from . import db, llm, music_gen, telegram, voice
+from . import db, links, llm, music_gen, telegram, voice
 from .config import DATA_DIR, env
 
 CHANNEL = "shopping"
@@ -80,9 +80,10 @@ def accept(infos: list[dict], text: str) -> int:
     notes, link_no = split_notes(notes)
     infos = infos[:MAX_VIDEOS]
     source = {"product": product.strip(), "notes": notes, "link_no": link_no,
-              "videos": [{"file_id": i["file_id"], "file_size": i.get("file_size")} for i in infos]}
+              "videos": [{"url": i["url"]} if i.get("url") else {"file_id": i["file_id"], "file_size": i.get("file_size")}
+                         for i in infos]}
     first = infos[0]
-    key = f"{first.get('file_unique_id') or first['file_id']}:{product.strip()}:{random.randrange(1 << 30)}"
+    key = f"{first.get('url') or first.get('file_unique_id') or first['file_id']}:{product.strip()}:{random.randrange(1 << 30)}"
     return db.insert_post(CHANNEL, key, source)  # type: ignore[return-value]
 
 
@@ -104,7 +105,10 @@ def source_videos(post_id: int) -> list[Path]:
     for i, v in enumerate(videos):
         path = work_dir(post_id) / f"source{i}.mp4"
         if not path.exists() or path.stat().st_size == 0:
-            download(v["file_id"], path)
+            if v.get("url"):  # 더우인·샤오홍슈 등 영상 링크
+                links.fetch(v["url"], path)
+            else:
+                download(v["file_id"], path)
         paths.append(path)
     return paths
 

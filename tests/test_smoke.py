@@ -527,3 +527,55 @@ def test_plain_text_gives_xiaohongshu_search_terms(sent, monkeypatch):
     assert "상품 제목을 같이 보내 주세요" in texts(sent)
     commands._handle_message({"text": "/cn 차량용 컵홀더"})
     assert "차량용 컵홀더" in asked[-1]
+
+
+def test_links_are_found_in_share_text():
+    from app import links
+    share = "7.43 复制打开抖音，看看【小家电的作品】懒人神器 https://v.douyin.com/iAbC123/ xYz:/ 02/14"
+    assert links.find_links(share) == ["https://v.douyin.com/iAbC123/"]
+    urls, rest = links.split_text(share + "\n무선 미니 청소기\n430")
+    assert urls == ["https://v.douyin.com/iAbC123/"] and rest == "무선 미니 청소기\n430"
+    assert links.find_links("그냥 https://example.com 글") == []
+    assert links._find_play_urls({"a": [{"video": {"play_addr": {"url_list": ["https://x/playwm/?id=1"]}}}]}) == ["https://x/playwm/?id=1"]
+
+
+def test_video_link_becomes_shorts(sent, monkeypatch, small_video):
+    import shutil
+
+    from app import shorts
+    got = []
+    monkeypatch.setattr(shorts.links, "fetch", lambda url, out: got.append(url) or shutil.copy(small_video, out))
+    monkeypatch.setattr(shorts.llm, "ask_json", _fake_shorts_script)
+    monkeypatch.setattr(commands, "background", lambda name, fn: fn() or True)
+    commands._handle_message({"text": "复制打开抖音 https://v.douyin.com/iAbC123/\n무선 미니 청소기\n430"})
+    pid = max(r["id"] for r in db.by_status("script_review", shorts.CHANNEL))
+    src = json.loads(db.get(pid)["source"])
+    assert src["videos"] == [{"url": "https://v.douyin.com/iAbC123/"}] and src["product"] == "무선 미니 청소기" and src["link_no"] == "430"
+    assert got == ["https://v.douyin.com/iAbC123/"] and db.get(pid)["status"] == "script_review"
+    assert "링크에서 영상을 내려받고" in texts(sent)
+    # 물품명 없이 링크만 → 이름을 물어봄
+    commands._handle_message({"text": "https://www.xiaohongshu.com/explore/abc123"})
+    assert "영상 링크 1개 받았어요" in texts(sent)
+    db.kv_set("shorts_pending", "")
+
+
+def test_product_photo_gives_search_terms(sent, monkeypatch):
+    from app import xhs
+    seen = {}
+
+    def fake(prompt, schema, **kw):
+        seen["images"] = kw.get("images")
+        return {"items": [{"product_ko": "실리콘 냄비 받침", "main": {"zh": "硅胶隔热垫", "ko": "실리콘 단열 패드"},
+                           "alternatives": [], "tip": ""}]}
+    monkeypatch.setattr(xhs.llm, "ask_json", fake)
+    monkeypatch.setattr(xhs, "_photo_bytes", lambda fid: b"jpg-" + fid.encode())
+    monkeypatch.setattr(xhs, "reply_in_background", xhs.reply)
+    commands._handle_message({"photo": [{"file_id": "small"}, {"file_id": "big"}], "caption": ""})
+    t = texts(sent)
+    assert "더우인·샤오홍슈 검색어" in t and "⭐ 硅胶隔热垫" in t and "링크를 여기에 붙여넣어" in t
+    assert seen["images"] == [("[상품 사진 1]", b"jpg-big")]
+    # 앨범(사진 2장)은 모아서 한 번에
+    commands._handle_message({"photo": [{"file_id": "p1"}], "media_group_id": "g9"})
+    commands._handle_message({"photo": [{"file_id": "p2"}], "media_group_id": "g9"})
+    commands.flush_albums(force=True)
+    assert len(seen["images"]) == 2
