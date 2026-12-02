@@ -1,7 +1,7 @@
 """텔레그램으로 받은 명령·버튼·글을 처리한다.
 
 ★ 지금 주 기능: 쇼핑쇼츠(app/shorts.py). 영상 + 설명란에 물품명 → 대본 확인 → 완성 영상.
-  버튼 [✅ 영상 만들기 smake] [✏️ 고치기 sfix(답장)] [🔄 다른 버전 sredo] [🎙 내레이터 바꾸기 snarr]
+  버튼 [✅ 영상 만들기 smake] [🔇 원본 소리 없이 smute / 🔊 sunmute] [✏️ 고치기 sfix(답장)] [🔄 다른 버전 sredo] [🎙 내레이터 바꾸기 snarr]
   설명 없이 영상만 오면 물품명을 물어보고, 다음에 오는 글을 물품명으로 쓴다.
 아래는 예전 육아썰툰 기능(명령은 남아 있지만 /help 에는 안 보임):
 
@@ -95,7 +95,7 @@ def _handle_button(cb: dict) -> None:
     if not row:
         telegram.answer_callback(cb["id"], "없는 글이에요")
         return
-    if action in ("smake", "sfix", "sredo", "snarr"):
+    if action in ("smake", "sfix", "sredo", "snarr", "smute", "sunmute"):
         return _shorts_button(cb, action, post_id, row)
     if action == "rewrite":
         telegram.answer_callback(cb["id"], "수정 요청을 답장으로 보내주세요")
@@ -166,6 +166,15 @@ def _shorts_button(cb: dict, action: str, post_id: int, row) -> None:
             return _busy(cb)
         telegram.answer_callback(cb["id"], "다른 버전으로 다시 써요")
         telegram.clear_buttons(msg_id, "🔄 다른 버전 쓰는 중(1~2분)")
+    elif action in ("smute", "sunmute"):  # 원본 소리 빼고(또는 다시 넣고) 만들기. 대본 확인·완성본 어디서든
+        mute = action == "smute"
+        if not row["script"] or row["status"] == "rendering":
+            telegram.answer_callback(cb["id"], "대본이 없거나 지금 만드는 중이에요")
+            return
+        if not background("쇼츠 만들기", lambda: shorts.produce(post_id, mute=mute)):
+            return _busy(cb)
+        telegram.answer_callback(cb["id"], "원본 소리 없이 만들어요" if mute else "원본 소리를 넣어 다시 만들어요")
+        telegram.clear_buttons(msg_id, "🔇 원본 소리 없이 만드는 중(2~5분)" if mute else "🔊 원본 소리 넣어 만드는 중(2~5분)")
     elif action == "snarr":
         if not row["script"]:
             telegram.answer_callback(cb["id"], "대본이 없는 글이에요")
@@ -220,7 +229,7 @@ def cmd_help(text: str) -> None:
         "1. 영상을 보내면서 설명란(캡션)에 물품명을 적어 주세요. (예: 무선 미니 청소기)",
         "   영상 2~3개를 한 번에(앨범으로) 보내면 골라서 25~35초로 이어 붙여요.",
         "   둘째 줄부터 강조하고 싶은 점을 적어도 돼요. 영상은 20MB까지.",
-        "2. 대본이 먼저 와요 → ✅ 영상 만들기 / ✏️ 고치기 / 🔄 다른 버전",
+        "2. 대본이 먼저 와요 → ✅ 영상 만들기 / 🔇 원본 소리 없이 만들기 / ✏️ 고치기 / 🔄 다른 버전",
         "3. 완성 영상 + 복사용 제목·설명·해시태그가 와요.",
         "",
         "🇨🇳 샤오홍슈 검색어: 영상 없이 상품 제목만 붙여넣으면 중국어 검색어를 알려줘요. (/cn 상품제목 도 돼요)",
