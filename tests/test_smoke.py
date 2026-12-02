@@ -331,7 +331,7 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     row = db.get(pid)
     assert row["status"] == "delivered", row["error"]
     made = shorts.probe(Path(row["video"]))
-    assert made["width"] == 1080 and 2.9 < made["duration"] < 4.0  # 4초 - 잘라낸 1초(+ 말이 길면 끝 장면 멈춤)
+    assert made["width"] == 1080 and 2.5 < made["duration"] < 2.9  # 남긴 영상 길이 그대로(끝 장면 멈춤 없음)
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
     t = texts(sent)
     assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3 and t.count("댓글에 '먼지' 남겨주세요!") == 3
@@ -406,7 +406,7 @@ def test_text_cuts_and_timeline():
               "kept": 12.0}
     clips = [np.zeros(shorts.SR * 2, dtype=np.float32)] * 4
     starts, timings, total = shorts.plan_timeline(script, clips)
-    assert starts[1] >= starts[0] + 2 and abs(starts[2] - 4.35) < 0.01 and abs(starts[3] - 9.7) < 0.01 and total == 12.0
+    assert starts[1] >= starts[0] + 2 and abs(starts[2] - 4.35) < 0.01 and abs(starts[3] - 9.2) < 0.01 and total == 12.0
     # 화면 대부분에 글자가 있으면 자르지 않는다. 35초 넘는 영상 1개는 AI가 고른 구간만, 너무 길면 뒤를 자른다
     vids = [{"duration": 4.0, "step": 1.0}]
     s = shorts.normalize({"text_frames": [{"video": 1, "t": t} for t in (0.5, 1.5, 2.5, 3.5)], "segments": [],
@@ -443,3 +443,27 @@ def test_shorts_subtitles(tmp_path):
                                                {"speaker": "아이", "text": "엄마 이거 뭐야", "emphasis": ""}]}
     t = shorts.build_ass(script, [(0, 1), (1, 2)], 2.0, tmp_path / "s.ass").read_text(encoding="utf-8")
     assert "Top,,0,0,0,,위\\N제목" in t and "Ad,,0,0,0,,광고" in t and "\\c&H00F0FF&}끝" in t and "Who,,0,0,0,,아이" in t
+
+
+def test_narration_fits_video_end():
+    """말이 영상보다 길면 빠르게 → 그래도 길면 중간 줄을 빼서, 영상 끝 약 1초 전에 끝난다."""
+    import shutil
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg 없음")
+    from app import shorts
+    import numpy as np
+    lines = [{"text": t, "out_at": 0} for t in "abcd"] + [{"text": "cta", "cta": True}]
+    clips = [np.zeros(shorts.SR * 2, dtype=np.float32)] * 5
+    # 2초짜리 5줄 ≈ 10.6초. 12초 영상이면 그대로.
+    s, c, note = shorts.fit_clips({"lines": lines, "kept": 12.0}, clips)
+    assert len(c) == 5 and note == ""
+    # 10초 영상: 1.25배 이내로 빠르게만
+    s, c, note = shorts.fit_clips({"lines": lines, "kept": 10.0}, clips)
+    assert len(c) == 5 and "빠르게" in note
+    # 6초 영상: 빠르게 + 중간 줄 빼기, 첫 줄과 마지막 멘트는 남김
+    s, c, note = shorts.fit_clips({"lines": lines, "kept": 6.0}, clips)
+    assert s["lines"][0]["text"] == "a" and s["lines"][-1].get("cta") and "뺀 줄" in note
+    need = sum(len(x) for x in c) / shorts.SR + shorts.GAP * (len(c) - 1)
+    assert need <= 6.0 - shorts.END_MARGIN
+    starts, timings, total = shorts.plan_timeline({**s, "kept": 6.0}, c)
+    assert total == 6.0 and starts[-1] + len(c[-1]) / shorts.SR <= 6.0 - shorts.END_MARGIN + 0.01 and timings[-1][1] <= 6.0

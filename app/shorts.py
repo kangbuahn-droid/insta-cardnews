@@ -46,6 +46,8 @@ W, H, FPS = 1080, 1920, 30
 SR = voice.SR
 NARRATOR = "내레이터"
 GAP = 0.15        # 줄과 줄 사이 최소 쉬는 시간(초)
+END_MARGIN = 0.8  # 내레이션이 영상 끝보다 이만큼 먼저 끝나게(초). 영상 끝 장면을 멈춰 늘리지 않는다(사용자 요청)
+MAX_SPEEDUP = 1.25  # 말이 길 때 이만큼까지 빠르게 읽힌다
 CHARS_PER_SEC = 7  # 말 빠르기 어림(1.12배속 한국어, 띄어쓰기 뺀 글자 수)
 MIN_SEC, MAX_SEC = 25, 35  # 완성 영상 목표 길이
 MAX_VIDEOS = 3
@@ -261,8 +263,8 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
 - comment_word: ○○ 에 들어갈 말. 이 제품과 관련된 쉬운 단어 하나(2~4글자 한글, 예: 청소기 → "먼지", 텀블러 → "보온").
 
 [길이와 타이밍]
-- 내레이션 전체 길이(마지막 댓글 멘트 약 4초 포함)는 완성 영상 길이(segments 합)에 맞춘다. 말 빠르기는 초당 약 7글자(띄어쓰기 제외).
-  영상보다 말이 길면 안 된다.
+- 내레이션은 영상이 끝나기 약 1초 전에 끝나야 한다(영상보다 길면 절대 안 된다). 말 빠르기는 초당 약 7글자(띄어쓰기 제외).
+  lines 글자 수 합(띄어쓰기 제외, 마지막 댓글 멘트 제외)은 (완성 영상 길이 − 6초) × 6 글자 이하로. 짧고 굵게.
 - video·at: 그 줄을 말하기 시작할 원본 위치(영상 번호, 그 영상의 초). 고른 segments 안의 장면 중 말과 맞는 곳. 첫 줄은 첫 구간의 시작.
   줄 순서는 완성 영상에서 나오는 순서와 같아야 한다.
 
@@ -356,8 +358,15 @@ def write_script(product: str, notes: str, videos: list[dict], images: list[tupl
         prompt += ("\n[이미 보여준 대본: 이것과 다른 후킹·다른 상황으로 새로 써라]\n" + script_text(avoid))
     else:
         prompt += "\n이 물품을 소개하는 쇼핑쇼츠 대본을 써라."
-    script = llm.ask_json(prompt, SCHEMA, system=SYSTEM, effort="medium", max_tokens=8000, images=images)
-    return normalize(script, videos)
+    script = normalize(llm.ask_json(prompt, SCHEMA, system=SYSTEM, effort="medium", max_tokens=8000, images=images), videos)
+    over = _spoken_sec(script) - (script["kept"] - END_MARGIN)
+    if over > 0.5:  # 내레이션이 영상보다 길면 한 번 줄여 달라고 한다
+        limit = int((script["kept"] - 6) * 6)
+        prompt += (f"\n\n[중요] 방금 쓴 대본은 내레이션이 약 {_spoken_sec(script):.0f}초로, 완성 영상 {script['kept']:.0f}초보다 길다. "
+                   f"lines 글자 수(띄어쓰기 제외)를 {max(limit, 30)}자 이하로 줄여 다시 써라. 줄 수를 줄이고 한 줄을 짧게.")
+        script = normalize(llm.ask_json(prompt, SCHEMA, system=SYSTEM, effort="medium", max_tokens=8000, images=images),
+                           videos)
+    return script
 
 
 def _clean(text: str) -> str:
@@ -468,8 +477,8 @@ def script_text(script: dict) -> str:
                    + ", ".join(f"{a:.1f}~{b:.1f}초" for a, b in c))
     out += ["✂️ " + n for n in script.get("cut_notes") or []]
     kept, spoken = script.get("kept", 0), _spoken_sec(script)
-    out.append(f"⏱ 완성 영상 약 {max(kept, spoken):.0f}초 (영상 {kept:.0f}초 · 내레이션 약 {spoken:.0f}초)"
-               + (" · 말이 더 길어서 끝 장면을 잠깐 멈춰요" if spoken > kept + 0.5 else ""))
+    out.append(f"⏱ 완성 영상 {kept:.0f}초 · 내레이션 약 {spoken:.0f}초"
+               + (" (말이 길어서 조금 빠르게 읽거나 중간 한 줄을 빼서 영상 끝 1초 전에 맞춰요)" if spoken > kept - END_MARGIN else ""))
     if kept < MIN_SEC - 1:
         out.append(f"⚠️ 영상이 {MIN_SEC}초보다 짧아요. 영상을 더 보내 주시면 길게 만들 수 있어요.")
     return "\n".join(out)
@@ -740,24 +749,70 @@ def make_cover(post_id: int, script: dict, srcs: list[Path]) -> Path | None:
     return out if out.exists() else None
 
 
-def plan_timeline(script: dict, clips: list[np.ndarray]) -> tuple[list[float], list[tuple[float, float]], float]:
-    """줄마다 말 시작 시각(완성 영상 기준), 자막 (시작, 끝), 전체 길이.
-    줄은 제 장면(out_at)에 맞춰 시작하되 앞 줄과 겹치지 않게 밀린다. 마지막 댓글 멘트는 영상 끝에 맞춘다.
-    말이 영상보다 길면 전체 길이가 늘어난다(끝 장면 멈춤)."""
+def fit_clips(script: dict, clips: list[np.ndarray]) -> tuple[dict, list[np.ndarray], str]:
+    """내레이션이 영상 끝 END_MARGIN 초 전에 끝나게 맞춘다(영상은 늘리지 않는다).
+    길면 먼저 조금 빠르게(최대 MAX_SPEEDUP 배), 그래도 길면 첫 줄·마지막 멘트를 뺀 뒤쪽 줄부터 하나씩 뺀다."""
     kept = float(script.get("kept") or 0)
+    budget = kept - END_MARGIN - 0.05
+    lines, clips = list(script["lines"]), list(clips)
+    note = ""
+
+    def need(cs):
+        return sum(len(c) for c in cs) / SR + GAP * (len(cs) - 1)
+
+    if need(clips) > budget:
+        speech = sum(len(c) for c in clips) / SR
+        room = budget - GAP * (len(clips) - 1)
+        factor = min(MAX_SPEEDUP, speech / room) if room > 0 else MAX_SPEEDUP
+        if factor > 1.01:
+            clips = [_atempo(c, factor) for c in clips]
+            note = f"말 {factor:.2f}배 빠르게"
+    dropped = []
+    while need(clips) > budget and len(lines) > 2:
+        i = len(lines) - 2  # 마지막 댓글 멘트 바로 앞 줄부터
+        if i <= 0:
+            break
+        dropped.append(lines[i]["text"])
+        del lines[i], clips[i]
+    if dropped:
+        note = (note + " · " if note else "") + "영상에 맞추느라 뺀 줄: " + " / ".join(reversed(dropped))
+    return {**script, "lines": lines}, clips, note
+
+
+def _atempo(clip: np.ndarray, factor: float) -> np.ndarray:
+    """음 높이는 그대로 두고 말만 빠르게(ffmpeg atempo)."""
+    raw = (np.clip(clip, -1, 1) * 32767).astype("<i2").tobytes()
+    r = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", str(SR), "-ac", "1", "-i", "pipe:0",
+                        "-filter:a", f"atempo={factor:.3f}", "-f", "s16le", "-ar", str(SR), "-ac", "1", "pipe:1"],
+                       input=raw, capture_output=True, check=True)
+    return np.frombuffer(r.stdout, dtype="<i2").astype(np.float32) / 32768
+
+
+def plan_timeline(script: dict, clips: list[np.ndarray]) -> tuple[list[float], list[tuple[float, float]], float]:
+    """줄마다 말 시작 시각(완성 영상 기준), 자막 (시작, 끝), 전체 길이(= 영상 길이, 늘리지 않음).
+    줄은 제 장면(out_at)에 맞춰 시작하되 앞 줄과 겹치지 않고, 뒤 줄들이 영상 끝 END_MARGIN 초 전까지
+    들어갈 자리를 남긴다. 마지막 댓글 멘트는 영상 끝 END_MARGIN 초 전에 끝난다."""
+    kept = float(script.get("kept") or 0)
+    secs = [len(c) / SR for c in clips]
+    n = len(secs)
+    latest = [0.0] * n  # 뒤에서부터: 이 줄이 늦어도 시작해야 하는 시각
+    nxt = kept - END_MARGIN + GAP
+    for i in range(n - 1, -1, -1):
+        latest[i] = nxt - GAP - secs[i]
+        nxt = latest[i]
     starts, timings, prev_end = [], [], 0.0
-    for i, (ln, c) in enumerate(zip(script["lines"], clips)):
-        sec = len(c) / SR
+    for i, (ln, sec) in enumerate(zip(script["lines"], secs)):
         if i == 0:
-            start = 0.05
+            want = 0.05
         elif ln.get("cta"):
-            start = max(prev_end + GAP, kept - sec - 0.3)
+            want = latest[i]  # 마지막 멘트는 영상 끝에 맞춘다
         else:
-            start = max(float(ln.get("out_at", 0.0)), prev_end + GAP)
+            want = float(ln.get("out_at", 0.0))
+        start = max(min(want, latest[i]), prev_end + GAP if i else 0.05)
         starts.append(start)
         timings.append((start, start + sec + 0.05))
         prev_end = start + sec
-    return starts, timings, max(kept, prev_end + 0.3)
+    return starts, timings, max(kept, 1.0)
 
 
 def voice_track(clips: list[np.ndarray], starts: list[float], total: float, out: Path) -> Path:
@@ -784,8 +839,6 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]
     vwav = voice_track(clips, starts, total, d / "voice.wav")
     ass = build_ass(script, timings, total, d / "subs.ass")
     orig_vol = float(env("SHORTS_ORIG_VOLUME", "0.15"))
-    kept = sum(s["end"] - s["start"] for s in segs)
-    pad = max(0.0, total - kept) + 0.5
     cmd, parts, cat, n_in = ["ffmpeg", "-y", "-loglevel", "error"], [], "", 0
     for k, sg in enumerate(segs):
         info, length = infos[sg["video"]], sg["end"] - sg["start"]
@@ -812,7 +865,7 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]
     cmd += ["-i", str(vwav)]
     ass_path = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     parts += [f"{cat}concat=n={len(segs)}:v=1:a=1[cv][ca]",
-              f"[cv]tpad=stop_mode=clone:stop_duration={pad:.2f},subtitles='{ass_path}',format=yuv420p[v]",
+              f"[cv]subtitles='{ass_path}',format=yuv420p[v]",
               f"[ca]volume={orig_vol},apad[o]",
               f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.6[vo]",
               "[vo][o]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]"]
@@ -873,6 +926,9 @@ def produce(post_id: int) -> None:
             raise RuntimeError("예전 방식 대본이에요. 🔄 다른 버전을 눌러 새 대본을 받아 주세요")
         srcs = source_videos(post_id)
         clips, cast_note = voice_clips(script)
+        script, clips, fit_note = fit_clips(script, clips)
+        if fit_note:
+            cast_note = f"{cast_note}\n⏱ {fit_note}" if cast_note else f"⏱ {fit_note}"
         out = render(post_id, script, clips, srcs)
         try:
             cover = make_cover(post_id, script, srcs)
