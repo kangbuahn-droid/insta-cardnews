@@ -447,6 +447,9 @@ def test_shorts_subtitles(tmp_path):
 
 def test_narration_fits_video_end():
     """말이 영상보다 길면 빠르게 → 그래도 길면 중간 줄을 빼서, 영상 끝 약 1초 전에 끝난다."""
+    import shutil
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg 없음")
     from app import shorts
     import numpy as np
     lines = [{"text": t, "out_at": 0} for t in "abcd"] + [{"text": "cta", "cta": True}]
