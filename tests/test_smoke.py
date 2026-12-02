@@ -277,15 +277,17 @@ def test_aivideo_finds_video_anywhere():
 def _fake_shorts_script(prompt, schema, **k):
     assert k.get("images"), "장면 사진을 같이 보내야 함"
     two = "영상2" in prompt
-    return {"top_title": "남편이 청소\n담당 된 이유", "text_frames": [{"video": 1, "t": 2.5}],
+    return {"hook": {"line1": "아직도 손으로 치워요?", "line2": "이젠 한 번에 끝!"}, "cover": {"video": 1, "t": 1.0},
+            "text_frames": [{"video": 1, "t": 2.5}],
             "segments": [{"video": 1, "start": 0, "end": 3}, {"video": 2, "start": 1, "end": 4}] if two else [],
             "lines": [{"text": "이거 쓰고 (웃음) 남편이 청소 담당 됐어요", "emphasis": "청소 담당", "video": 1, "at": 0},
                       {"text": "부스러기도 한 번에", "emphasis": "없는말", "video": 2 if two else 1, "at": 1},
                       {"text": "링크 궁금하면 댓글에 먼지 남겨주세요", "emphasis": "", "video": 1, "at": 3}],
             "comment_word": "먼지", "shorts_title": "제목",
-            "posts": {"instagram": {"caption": "인스타 설명", "hashtags": ["청소", "#살림"]},
-                      "facebook": {"caption": "페북 설명", "hashtags": ["#살림"]},
-                      "tiktok": {"caption": "틱톡 한줄", "hashtags": ["#추천"]}}}
+            "posts": {p: {"hook": "❄️아직도 손으로 치우세요?", "empathy": "부스러기 보면 한숨 나오죠?", "solution": "이제 한 번에 끝!",
+                          "product": "🧹 무선 미니 청소기", "features": ["✓ 한 손으로 슥", "가벼운 무게"],
+                          "recommend": "아이 키우는 집이라면 꼭🙌", "hashtags": tags}
+                      for p, tags in (("instagram", ["청소", "#살림"]), ("facebook", ["#살림"]), ("tiktok", ["#추천"]))}}
 
 
 @pytest.fixture
@@ -311,7 +313,7 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     ran = []
     monkeypatch.setattr(commands, "background", lambda name, fn: ran.append(name) or fn() or True)
     commands._handle_message({"video": {"file_id": "F1", "file_unique_id": f"u{time.time()}", "file_size": 1000},
-                              "caption": "무선 미니 청소기\n한 손으로 쓰는 게 장점"})
+                              "caption": "무선 미니 청소기\n한 손으로 쓰는 게 장점\n430번"})
     pid = max(r["id"] for r in db.by_status("script_review", shorts.CHANNEL))
     script = json.loads(db.get(pid)["script"])
     # 괄호 지문·잘못된 강조·범위 밖 시각을 정리하고, 글자 박힌 2.5초 장면 앞뒤를 잘라낸다
@@ -332,7 +334,10 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     assert made["width"] == 1080 and 2.9 < made["duration"] < 4.0  # 4초 - 잘라낸 1초(+ 말이 길면 끝 장면 멈춤)
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
     t = texts(sent)
-    assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3 and t.count("댓글에 '먼지'") == 3
+    assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3 and t.count("댓글에 '먼지' 남겨주세요!") == 3
+    assert "sendDocument" in [m for m, _ in sent] and "커버 이미지" in t and "첫 화면 문구: 아직도 손으로 치워요?" in t
+    assert t.count("👉 430번 검색!") == 3 and "🧹 무선 미니 청소기\n✓ 한 손으로 슥\n✓ 가벼운 무게" in t
+    assert json.loads(db.get(pid)["source"])["notes"] == "한 손으로 쓰는 게 장점"
 
 
 def test_album_of_videos_is_edited_together(sent, monkeypatch, small_video):
@@ -359,6 +364,19 @@ def test_album_of_videos_is_edited_together(sent, monkeypatch, small_video):
     row = db.get(pid)
     assert row["status"] == "delivered", row["error"]
     assert 4.8 < shorts.probe(Path(row["video"]))["duration"] < 5.6  # 1.85초 + 3초
+
+
+def test_handle_and_linkno(sent, monkeypatch):
+    from app import shorts
+    commands._handle_message({"text": "/handle @my_shop"})
+    assert shorts.handle() == "@my_shop"
+    pid = db.insert_post(shorts.CHANNEL, f"ln{time.time()}", {"product": "x"})
+    db.update(pid, script={"comment_word": "먼지", "posts": {"instagram": {"hook": "후킹", "hashtags": []}}})
+    commands._handle_message({"text": f"/linkno {pid} 77번"})
+    t = texts(sent)
+    assert "👉 77번 검색!" in t and "@my_shop" in t
+    assert shorts.split_notes("장점 하나\n번호 430\n가벼움") == ("장점 하나\n가벼움", "430")
+    db.kv_set("shorts_handle", "")
 
 
 def test_video_without_caption_asks_product(sent, monkeypatch):
