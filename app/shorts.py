@@ -168,7 +168,12 @@ def text_cuts(text_frames: list[float], step: float, duration: float) -> list[tu
     return [(round(a, 2), round(b, 2)) for a, b in ranges if b - a > 0.05]
 
 
-BIG_TEXT = 0.3   # 글자 상자가 화면의 30% 넘게 덮으면 흐리게 가리지 않고 그 구간을 뺀다
+BIG_TEXT = 0.3   # 글자 상자가 화면의 30% 넘게 덮으면 그 구간을 뺀다
+
+
+def blur_on() -> bool:
+    """원본 자막 흐리게 가리기. 2026-12-02 사용자 요청으로 기본은 끔(영상이 더 이상해짐). SHORTS_BLUR_TEXT=1 로 켬."""
+    return (env("SHORTS_BLUR_TEXT", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
 BOX_PAD = 0.02   # 글자 상자 둘레 여유(화면 비율)
 
 
@@ -385,7 +390,8 @@ def plan_segments(script: dict, videos: list[dict]) -> tuple[list[dict], dict, l
     for k, v in enumerate(videos):
         fs = [f for f in script.get("text_frames", []) if int(f.get("video", 1)) - 1 == k]
         regions = text_regions(fs, v.get("step", 1.0), v["duration"])
-        blurs[k] = [r for r in regions if r[4] * r[5] <= BIG_TEXT]  # 작은 글자: 그 부분만 흐리게
+        # 작은 글자: 기본은 그대로 둠(켜면 그 부분만 흐리게)
+        blurs[k] = [r for r in regions if r[4] * r[5] <= BIG_TEXT] if blur_on() else []
         c = [(r[0], r[1]) for r in regions if r[4] * r[5] > BIG_TEXT]  # 큰 글자: 구간 빼기
         if c and kept_length(v["duration"], c) < max(1.5, v["duration"] * 0.3):
             c = []
@@ -890,7 +896,7 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]
         # 원본 자막 흐리게: 이 구간과 겹치는 것만, 구간 안 시각으로 바꿔서
         regs = [[max(0.0, r[0] - sg["start"]), r[1] - sg["start"], *r[2:]]
                 for r in (script.get("text_blurs") or {}).get(str(sg["video"]), [])
-                if r[1] > sg["start"] and r[0] < sg["end"]]
+                if blur_on() and r[1] > sg["start"] and r[0] < sg["end"]]
         src = f"[{vi}:v]setpts=PTS-STARTPTS,fps={FPS}"
         if regs:
             chain, last = _blur_filter(regs, info, k)
