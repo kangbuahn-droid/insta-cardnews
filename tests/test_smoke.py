@@ -276,10 +276,13 @@ def test_aivideo_finds_video_anywhere():
 
 def _fake_shorts_script(prompt, schema, **k):
     assert k.get("images"), "장면 사진을 같이 보내야 함"
-    return {"top_title": "남편이 청소\n담당 된 이유", "text_frames": [2.5],
-            "lines": [{"text": "이거 쓰고 (웃음) 남편이 청소 담당 됐어요", "emphasis": "청소 담당", "at": 0},
-                      {"text": "부스러기도 한 번에", "emphasis": "없는말", "at": 1}],
-            "shorts_title": "제목",
+    two = "영상2" in prompt
+    return {"top_title": "남편이 청소\n담당 된 이유", "text_frames": [{"video": 1, "t": 2.5}],
+            "segments": [{"video": 1, "start": 0, "end": 3}, {"video": 2, "start": 1, "end": 4}] if two else [],
+            "lines": [{"text": "이거 쓰고 (웃음) 남편이 청소 담당 됐어요", "emphasis": "청소 담당", "video": 1, "at": 0},
+                      {"text": "부스러기도 한 번에", "emphasis": "없는말", "video": 2 if two else 1, "at": 1},
+                      {"text": "링크 궁금하면 댓글에 먼지 남겨주세요", "emphasis": "", "video": 1, "at": 3}],
+            "comment_word": "먼지", "shorts_title": "제목",
             "posts": {"instagram": {"caption": "인스타 설명", "hashtags": ["청소", "#살림"]},
                       "facebook": {"caption": "페북 설명", "hashtags": ["#살림"]},
                       "tiktok": {"caption": "틱톡 한줄", "hashtags": ["#추천"]}}}
@@ -314,9 +317,11 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     # 괄호 지문·잘못된 강조·범위 밖 시각을 정리하고, 글자 박힌 2.5초 장면 앞뒤를 잘라낸다
     assert script["lines"][0]["text"] == "이거 쓰고 남편이 청소 담당 됐어요" and script["lines"][0]["speaker"] == "내레이터"
     assert script["lines"][1]["emphasis"] == "" and script["lines"][1]["at"] == 1
-    assert script["cuts"] == [[2.0, 3.0]] or script["cuts"] == [(2.0, 3.0)]
+    # 영상 1개(35초 이하)는 원본 그대로, 글자 구간(2~3초)만 빠진다. 마지막 멘트는 프로그램이 붙인 고정 문구
+    assert [(s["start"], s["end"]) for s in script["segments"]] == [(0.0, 1.85), (3.15, 4.0)]
+    assert len(script["lines"]) == 3 and script["lines"][-1]["text"] == "제품 링크가 궁금하시다면 댓글에 먼지 남겨주세요"
     assert script["posts"]["instagram"]["hashtags"] == ["#청소", "#살림"]
-    assert "2.0~3.0초" in texts(sent) and "쇼츠 대본" in texts(sent)
+    assert "1.9~3.1초" in texts(sent) or "1.8~3.1초" in texts(sent) and "쇼츠 대본" in texts(sent)
     # ✅ 영상 만들기
     monkeypatch.setattr(shorts.voice, "available", lambda: True)
     monkeypatch.setattr(shorts, "voice_clips", lambda sc: ([np.zeros(shorts.SR, dtype=np.float32)] * len(sc["lines"]), "내레이터: A"))
@@ -324,10 +329,36 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     row = db.get(pid)
     assert row["status"] == "delivered", row["error"]
     made = shorts.probe(Path(row["video"]))
-    assert made["width"] == 1080 and 2.8 < made["duration"] < 3.4  # 4초 - 잘라낸 1초, 순서 그대로
+    assert made["width"] == 1080 and 2.9 < made["duration"] < 4.0  # 4초 - 잘라낸 1초(+ 말이 길면 끝 장면 멈춤)
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
     t = texts(sent)
-    assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3
+    assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3 and t.count("댓글에 '먼지'") == 3
+
+
+def test_album_of_videos_is_edited_together(sent, monkeypatch, small_video):
+    import shutil
+
+    import numpy as np
+
+    from app import llm, shorts
+    monkeypatch.setattr(shorts, "download", lambda fid, out: shutil.copy(small_video, out) and out)
+    monkeypatch.setattr(llm, "ask_json", _fake_shorts_script)
+    monkeypatch.setattr(commands, "background", lambda name, fn: fn() or True)
+    for i, cap in enumerate(["", "텀블러", ""]):
+        commands._handle_message({"video": {"file_id": f"A{i}", "file_size": 10}, "media_group_id": "g1", "caption": cap})
+    assert not [m for m, _ in sent]  # 모으는 중에는 아무것도 안 함
+    commands.flush_albums(force=True)
+    pid = max(r["id"] for r in db.by_status("script_review", shorts.CHANNEL))
+    script = json.loads(db.get(pid)["script"])
+    assert len(json.loads(db.get(pid)["source"])["videos"]) == 3
+    assert [(s["video"], s["start"], s["end"]) for s in script["segments"]] == [(0, 0.0, 1.85), (1, 1.0, 4.0)]
+    assert script["lines"][1]["out_at"] == 1.85 and "영상2 1.0~4.0초" in texts(sent)
+    monkeypatch.setattr(shorts.voice, "available", lambda: True)
+    monkeypatch.setattr(shorts, "voice_clips", lambda sc: ([np.zeros(shorts.SR // 2, dtype=np.float32)] * len(sc["lines"]), ""))
+    shorts.produce(pid)
+    row = db.get(pid)
+    assert row["status"] == "delivered", row["error"]
+    assert 4.8 < shorts.probe(Path(row["video"]))["duration"] < 5.6  # 1.85초 + 3초
 
 
 def test_video_without_caption_asks_product(sent, monkeypatch):
@@ -347,17 +378,25 @@ def test_video_without_caption_asks_product(sent, monkeypatch):
 def test_text_cuts_and_timeline():
     from app import shorts
     cuts = shorts.text_cuts([3.5, 4.5, 9.5], 1.0, 10.0)
-    assert cuts == [(3.0, 5.0), (9.0, 10.0)] and shorts.kept_length(10.0, cuts) == 7.0
-    assert shorts.to_kept(6.0, cuts) == 4.0 and shorts.to_kept(4.0, cuts) == 3.0
+    assert cuts == [(2.85, 5.15), (8.85, 10.0)] and abs(shorts.kept_length(10.0, cuts) - 6.55) < 1e-6
+    assert shorts.subtract(0, 10, cuts) == [(0, 2.85), (5.15, 8.85)]
+    segs = [{"video": 0, "start": 0, "end": 3}, {"video": 1, "start": 2, "end": 6}]
+    assert shorts.to_out(1, 3.0, segs) == 4.0 and shorts.to_out(1, 0.5, segs) == 3.0 and shorts.to_out(0, 5, segs) is None
     import numpy as np
-    script = {"lines": [{"text": "a", "at": 0}, {"text": "b", "at": 1}, {"text": "c", "at": 6}], "cuts": cuts, "kept": 7.0}
-    clips = [np.zeros(shorts.SR * 2, dtype=np.float32)] * 3
+    script = {"lines": [{"text": "a", "out_at": 0}, {"text": "b", "out_at": 1}, {"text": "c", "out_at": 4}, {"text": "d", "cta": True}],
+              "kept": 12.0}
+    clips = [np.zeros(shorts.SR * 2, dtype=np.float32)] * 4
     starts, timings, total = shorts.plan_timeline(script, clips)
-    assert starts[1] >= starts[0] + 2 and abs(starts[2] - 4.15) < 0.2 and total >= 7.0
-    # 화면 대부분에 글자가 있으면 자르지 않는다
-    s = shorts.normalize({"text_frames": [0.5, 1.5, 2.5, 3.5], "lines": [{"text": "x", "emphasis": "", "at": 0}]}, 4.0, 1.0)
-    assert s["cuts"] == [] and s["cut_note"]
-    assert shorts.normalize({"lines": [{"text": "x", "emphasis": "", "at": 99}]}, 4.0)["lines"][0]["at"] == 3.0
+    assert starts[1] >= starts[0] + 2 and abs(starts[2] - 4.35) < 0.01 and abs(starts[3] - 9.7) < 0.01 and total == 12.0
+    # 화면 대부분에 글자가 있으면 자르지 않는다. 35초 넘는 영상 1개는 AI가 고른 구간만, 너무 길면 뒤를 자른다
+    vids = [{"duration": 4.0, "step": 1.0}]
+    s = shorts.normalize({"text_frames": [{"video": 1, "t": t} for t in (0.5, 1.5, 2.5, 3.5)], "segments": [],
+                          "lines": [{"text": "x", "emphasis": "", "video": 1, "at": 0}]}, vids)
+    assert s["segments"] == [{"video": 0, "start": 0.0, "end": 4.0}] and s["cut_notes"]
+    s = shorts.normalize({"text_frames": [], "segments": [{"video": 1, "start": 10, "end": 70}],
+                          "lines": [{"text": "x", "emphasis": "", "video": 1, "at": 12}]}, [{"duration": 80.0, "step": 2.0}])
+    assert s["segments"] == [{"video": 0, "start": 10.0, "end": 48.0}] and s["lines"][0]["out_at"] == 2.0
+    assert s["lines"][-1]["cta"] and "댓글에 링크" in s["lines"][-1]["text"]
 
 
 def test_shorts_subtitles(tmp_path):

@@ -160,10 +160,10 @@ def send_review(post_id: int, channel_name: str, images: list[Path], caption: st
     return msg["message_id"]
 
 
-def get_updates() -> list[dict]:
+def get_updates(wait: int = 25) -> list[dict]:
     offset = int(db.kv_get("tg_offset") or 0)
-    # timeout = 텔레그램 롱폴링 대기 시간(초)
-    updates = call("getUpdates", http_timeout=40, offset=offset, timeout=25,
+    # wait = 텔레그램 롱폴링 대기 시간(초)
+    updates = call("getUpdates", http_timeout=wait + 15, offset=offset, timeout=wait,
                    allowed_updates=["message", "callback_query"])
     if updates:
         db.kv_set("tg_offset", str(updates[-1]["update_id"] + 1))

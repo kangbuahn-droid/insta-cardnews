@@ -24,11 +24,34 @@ from .pipeline import (ai_animation, animation_for, more_candidates, offer_candi
 
 
 def handle_updates() -> None:
-    for u in telegram.get_updates():
+    for u in telegram.get_updates(wait=2 if _albums else 25):  # 앨범을 모으는 중이면 짧게 기다린다
         if "callback_query" in u:
             _handle_button(u["callback_query"])
         elif "message" in u:
             _handle_message(u["message"])
+    flush_albums()
+
+
+# ---------- 영상 앨범(영상 2~3개를 한 번에) ----------
+# 텔레그램은 앨범의 영상을 한 개씩 따로 보낸다(같은 media_group_id, 설명은 보통 한 개에만).
+# 모아 두었다가 마지막 영상이 온 뒤 2초 넘게 더 안 오면 한 묶음으로 접수한다.
+_albums: dict[str, dict] = {}
+
+
+def _album_add(group: str, info: dict, caption: str) -> None:
+    import time
+    a = _albums.setdefault(group, {"items": [], "caption": ""})
+    a["items"].append(info)
+    a["caption"] = a["caption"] or caption
+    a["ts"] = time.time()
+
+
+def flush_albums(force: bool = False) -> None:
+    import time
+    for group, a in list(_albums.items()):
+        if force or time.time() - a["ts"] >= 2:
+            del _albums[group]
+            _accept_video(a["items"], a["caption"])
 
 
 # ---------- 버튼 ----------
@@ -153,21 +176,28 @@ def _shorts_button(cb: dict, action: str, post_id: int, row) -> None:
         telegram.clear_buttons(msg_id, "🎙 새 목소리로 다시 만드는 중(2~5분)")
 
 
-def _accept_video(info: dict, text: str) -> None:
-    if shorts.too_big(info):
-        telegram.send_text(f"영상이 너무 커요({int(info.get('file_size', 0)) / 1024 / 1024:.0f}MB). 텔레그램 봇은 20MB까지만 받을 수 있어요.\n"
+def _accept_video(infos: list[dict], text: str) -> None:
+    big = [i for i in infos if shorts.too_big(i)]
+    if big:
+        mb = max(int(i.get("file_size", 0)) for i in big) / 1024 / 1024
+        telegram.send_text(f"영상이 너무 커요({mb:.0f}MB). 텔레그램 봇은 영상 하나당 20MB까지만 받을 수 있어요.\n"
                            "휴대폰 사진 앱에서 영상을 짧게 자르거나, 화질을 낮춰(예: 720p) 다시 보내 주세요.")
         return
+    note = ""
+    if len(infos) > shorts.MAX_VIDEOS:
+        note = f"\n(영상은 {shorts.MAX_VIDEOS}개까지 써요. 앞의 {shorts.MAX_VIDEOS}개만 썼어요)"
+        infos = infos[:shorts.MAX_VIDEOS]
     if not text.strip():
-        db.kv_set("shorts_pending", json.dumps(info))
-        telegram.send_text("영상 받았어요! 어떤 물품인지 이름을 보내 주세요. (예: 무선 미니 청소기)\n"
-                           "둘째 줄부터 강조하고 싶은 점을 적어도 돼요.")
+        db.kv_set("shorts_pending", json.dumps(infos))
+        telegram.send_text(f"영상 {len(infos)}개 받았어요! 어떤 물품인지 이름을 보내 주세요. (예: 무선 미니 청소기)\n"
+                           "둘째 줄부터 강조하고 싶은 점을 적어도 돼요." + note)
         return
     db.kv_set("shorts_pending", "")
-    post_id = shorts.accept(info, text)
+    post_id = shorts.accept(infos, text)
     product = text.strip().partition("\n")[0]
     if background("쇼츠 대본", lambda: shorts.prepare(post_id)):
-        telegram.send_text(f"#{post_id} [{product}] 접수했어요. 영상을 보고 대본 쓰는 중… (1~2분, 대본이 먼저 와요)")
+        telegram.send_text(f"#{post_id} [{product}] 영상 {len(infos)}개 접수했어요. 영상을 보고 대본 쓰는 중… "
+                           "(1~3분, 대본이 먼저 와요)" + note)
     else:
         telegram.send_text(f"#{post_id} 접수했어요. 지금 다른 작업 중이라 끝나면 '/make {post_id}' 로 시작해 주세요.")
 
@@ -188,6 +218,7 @@ def cmd_help(text: str) -> None:
     lines = [
         "🛍 쇼핑쇼츠 만드는 법",
         "1. 영상을 보내면서 설명란(캡션)에 물품명을 적어 주세요. (예: 무선 미니 청소기)",
+        "   영상 2~3개를 한 번에(앨범으로) 보내면 골라서 25~35초로 이어 붙여요.",
         "   둘째 줄부터 강조하고 싶은 점을 적어도 돼요. 영상은 20MB까지.",
         "2. 대본이 먼저 와요 → ✅ 영상 만들기 / ✏️ 고치기 / 🔄 다른 버전",
         "3. 완성 영상 + 복사용 제목·설명·해시태그가 와요.",
@@ -441,8 +472,10 @@ def _looks_like_secret(text: str) -> bool:
 
 
 def _handle_message(msg: dict) -> None:
-    if info := shorts.video_in(msg):  # 쇼핑쇼츠: 영상 + 설명란 물품명
-        return _accept_video(info, msg.get("caption") or "")
+    if info := shorts.video_in(msg):  # 쇼핑쇼츠: 영상(1~3개) + 설명란 물품명
+        if msg.get("media_group_id"):
+            return _album_add(str(msg["media_group_id"]), info, msg.get("caption") or "")
+        return _accept_video([info], msg.get("caption") or "")
     text = (msg.get("text") or "").strip()
     reply_to = msg.get("reply_to_message", {}).get("message_id")
     if reply_to and (pid := db.kv_get(f"sfix_msg:{reply_to}")):  # 쇼츠 [✏️ 고치기]에 단 답장
@@ -480,7 +513,8 @@ def _handle_message(msg: dict) -> None:
         return
     pending = db.kv_get("shorts_pending")
     if pending and text:  # 영상만 먼저 왔으면 이 글이 물품명
-        return _accept_video(json.loads(pending), text)
+        infos = json.loads(pending)
+        return _accept_video(infos if isinstance(infos, list) else [infos], text)
     telegram.send_text("쇼핑쇼츠를 만들려면 영상을 보내면서 설명란에 물품명을 적어 주세요. (/help)")
 
 
