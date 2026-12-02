@@ -276,11 +276,9 @@ def test_aivideo_finds_video_anywhere():
 
 def _fake_shorts_script(prompt, schema, **k):
     assert k.get("images"), "장면 사진을 같이 보내야 함"
-    return {"top_title": "남편이 청소\n담당 된 이유",
-            "cast": [{"speaker": "나레이터", "gender": "female", "age": "young", "tone": "밝게"},
-                     {"speaker": "할머니", "gender": "female", "age": "elder", "tone": "구수하게"}],
-            "lines": [{"speaker": "나레이터", "text": "이거 쓰고 (웃음) 남편이 청소 담당 됐어요", "emphasis": "청소 담당", "clip_start": 1},
-                      {"speaker": "할머니", "text": "아이고 또 부스러기네", "emphasis": "없는말", "clip_start": 99}],
+    return {"top_title": "남편이 청소\n담당 된 이유", "text_frames": [2.5],
+            "lines": [{"text": "이거 쓰고 (웃음) 남편이 청소 담당 됐어요", "emphasis": "청소 담당", "at": 0},
+                      {"text": "부스러기도 한 번에", "emphasis": "없는말", "at": 1}],
             "shorts_title": "제목",
             "posts": {"instagram": {"caption": "인스타 설명", "hashtags": ["청소", "#살림"]},
                       "facebook": {"caption": "페북 설명", "hashtags": ["#살림"]},
@@ -313,18 +311,20 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
                               "caption": "무선 미니 청소기\n한 손으로 쓰는 게 장점"})
     pid = max(r["id"] for r in db.by_status("script_review", shorts.CHANNEL))
     script = json.loads(db.get(pid)["script"])
-    # 괄호 지문·잘못된 강조·범위 밖 시각을 정리하고, '나레이터'는 내레이터로 맞춘다
+    # 괄호 지문·잘못된 강조·범위 밖 시각을 정리하고, 글자 박힌 2.5초 장면 앞뒤를 잘라낸다
     assert script["lines"][0]["text"] == "이거 쓰고 남편이 청소 담당 됐어요" and script["lines"][0]["speaker"] == "내레이터"
-    assert script["lines"][1]["emphasis"] == "" and script["lines"][1]["clip_start"] <= 4
+    assert script["lines"][1]["emphasis"] == "" and script["lines"][1]["at"] == 1
+    assert script["cuts"] == [[2.0, 3.0]] or script["cuts"] == [(2.0, 3.0)]
     assert script["posts"]["instagram"]["hashtags"] == ["#청소", "#살림"]
-    assert "할머니(여·노인)" in texts(sent) and "쇼츠 대본" in texts(sent)
+    assert "2.0~3.0초" in texts(sent) and "쇼츠 대본" in texts(sent)
     # ✅ 영상 만들기
     monkeypatch.setattr(shorts.voice, "available", lambda: True)
     monkeypatch.setattr(shorts, "voice_clips", lambda sc: ([np.zeros(shorts.SR, dtype=np.float32)] * len(sc["lines"]), "내레이터: A"))
     commands._handle_button({"id": "1", "data": f"smake:{pid}", "message": {"message_id": 9}})
     row = db.get(pid)
     assert row["status"] == "delivered", row["error"]
-    assert Path(row["video"]).exists() and shorts.probe(Path(row["video"]))["width"] == 1080
+    made = shorts.probe(Path(row["video"]))
+    assert made["width"] == 1080 and 2.8 < made["duration"] < 3.4  # 4초 - 잘라낸 1초, 순서 그대로
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
     t = texts(sent)
     assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3
@@ -342,6 +342,22 @@ def test_video_without_caption_asks_product(sent, monkeypatch):
     assert json.loads(row["source"])["product"] == "접이식 빨래 건조대"
     commands._handle_message({"video": {"file_id": "F3", "file_size": 300 * 1024 * 1024}, "caption": "x"})
     assert "너무 커요" in texts(sent)
+
+
+def test_text_cuts_and_timeline():
+    from app import shorts
+    cuts = shorts.text_cuts([3.5, 4.5, 9.5], 1.0, 10.0)
+    assert cuts == [(3.0, 5.0), (9.0, 10.0)] and shorts.kept_length(10.0, cuts) == 7.0
+    assert shorts.to_kept(6.0, cuts) == 4.0 and shorts.to_kept(4.0, cuts) == 3.0
+    import numpy as np
+    script = {"lines": [{"text": "a", "at": 0}, {"text": "b", "at": 1}, {"text": "c", "at": 6}], "cuts": cuts, "kept": 7.0}
+    clips = [np.zeros(shorts.SR * 2, dtype=np.float32)] * 3
+    starts, timings, total = shorts.plan_timeline(script, clips)
+    assert starts[1] >= starts[0] + 2 and abs(starts[2] - 4.15) < 0.2 and total >= 7.0
+    # 화면 대부분에 글자가 있으면 자르지 않는다
+    s = shorts.normalize({"text_frames": [0.5, 1.5, 2.5, 3.5], "lines": [{"text": "x", "emphasis": "", "at": 0}]}, 4.0, 1.0)
+    assert s["cuts"] == [] and s["cut_note"]
+    assert shorts.normalize({"lines": [{"text": "x", "emphasis": "", "at": 99}]}, 4.0)["lines"][0]["at"] == 3.0
 
 
 def test_shorts_subtitles(tmp_path):

@@ -1,15 +1,16 @@
-"""쇼핑쇼츠: 영상 1개 + 물품명 → 재미있게 소개하는 9:16 쇼츠(자막 + 목소리 + 배경음).
+"""쇼핑쇼츠: 영상 1개 + 물품명 → 재미있게 소개하는 9:16 쇼츠(자막 + 내레이션).
 
 흐름(텔레그램):
 1. 영상을 보내면서 설명란에 물품명(둘째 줄부터는 강조하고 싶은 점·메모, 선택)
 2. accept → prepare: 영상에서 장면 사진을 뽑아 AI가 보고 대본을 쓴다 → 대본 먼저 확인
    [✅ 영상 만들기] [✏️ 고치기(답장)] [🔄 다른 버전] [🗑 버리기]
-3. produce: 타입캐스트로 줄마다 목소리 → 줄마다 원본 영상 구간을 잘라 세로로 맞춤 → 이어 붙이고
-   자막(ASS) + 목소리 + 원본 소리(작게) + 배경음 → 완성본과 복사용 제목·설명을 텔레그램으로
+3. produce: 타입캐스트로 줄마다 내레이션 → 원본 영상을 받은 그대로(순서·길이 유지) 세로 화면에 맞추고
+   자막(ASS) + 내레이션 + 원본 소리(작게) → 완성본과 복사용 제목·설명을 텔레그램으로
 
-대본 한 줄 = 한 사람의 한 마디 + 그때 보여줄 원본 영상 시작 시각(clip_start).
-목소리: 내레이터는 쇼핑쇼츠에 어울리는 밝은 목소리를 처음 한 번 고른 뒤 고정(채널 목소리),
-상황 속 인물(엄마·아이·할머니 등)은 대본의 성별·나이에 맞춰 AI가 매번 고른다.
+원본 영상은 자르거나 순서를 바꾸지 않는다(사용자 요청 2026-12-02). 예외: 원본에 글자(자막)가 박힌 구간은 뺀다.
+AI가 장면 사진(약 1초 간격)에서 글자가 박힌 사진을 골라 주면 그 앞뒤 반 간격씩을 잘라낸다.
+대본 한 줄 = 내레이터 한 마디 + 말을 시작할 원본 영상 시각(at). 내레이션이 영상보다 길면 마지막 장면을 멈춘 채 이어간다.
+목소리: 내레이터 한 명만(인물 목소리 없음). 쇼핑쇼츠에 어울리는 밝은 목소리를 처음 한 번 고른 뒤 고정(채널 목소리).
 
 설정(.env, 모두 선택):
 SHORTS_TEMPO=1.12        말 빠르기(타입캐스트 audio_tempo)
@@ -25,7 +26,6 @@ from __future__ import annotations
 import json
 import random
 import re
-import shutil
 import subprocess
 import wave
 from pathlib import Path
@@ -41,7 +41,8 @@ SHORTS_DIR = DATA_DIR / "images"  # maintenance.cleanup 이 오래된 폴더를 
 W, H, FPS = 1080, 1920, 30
 SR = voice.SR
 NARRATOR = "내레이터"
-LEAD, GAP = 0.08, 0.18  # 장면 시작 후 말 시작까지, 말 끝난 뒤 다음 장면까지(초)
+GAP = 0.15        # 줄과 줄 사이 최소 쉬는 시간(초)
+CHARS_PER_SEC = 7  # 말 빠르기 어림(1.12배속 한국어, 띄어쓰기 뺀 글자 수)
 FONT = "Noto Sans CJK KR"
 # 안전 영역: 세 앱 모두 아래쪽 약 480px(설명·버튼), 오른쪽 약 170px(좋아요·댓글 아이콘), 위쪽 약 220px(메뉴)를 가린다.
 SUB_V = 640   # 자막 아랫단이 화면 아래에서 640px 위(= 화면 높이의 2/3 지점 근처)
@@ -120,48 +121,84 @@ def probe(video: Path) -> dict:
             "audio": any(s.get("codec_type") == "audio" for s in data["streams"])}
 
 
-def frames(video: Path, duration: float, out_dir: Path, n: int = 12) -> list[tuple[float, Path]]:
-    """영상 전체에서 고르게 n장(시각, 사진). AI가 장면을 보고 대본·구간을 정하는 데 쓴다."""
+def frames(video: Path, duration: float, out_dir: Path, max_n: int = 40) -> tuple[list[tuple[float, Path]], float]:
+    """약 1초 간격(길면 최대 max_n장) 장면 사진 [(시각, 사진)] 과 간격(초).
+    AI가 장면을 보고 대본 타이밍을 정하고, 글자(자막)가 박힌 장면을 고르는 데 쓴다."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    n = max(4, min(n, int(duration * 2)))
+    n = max(4, min(max_n, int(round(duration))))
+    step = duration / n
     shots = []
     for i in range(n):
-        t = round(duration * (i + 0.5) / n, 1)
+        t = round(step * (i + 0.5), 2)
         p = out_dir / f"f{i:02d}.jpg"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t}", "-i", str(video), "-frames:v", "1",
-                        "-vf", "scale=512:512:force_original_aspect_ratio=decrease", "-q:v", "4", str(p)], check=True)
+                        "-vf", "scale=384:384:force_original_aspect_ratio=decrease", "-q:v", "5", str(p)], check=True)
         if p.exists():
             shots.append((t, p))
     if not shots:
         raise RuntimeError("영상에서 장면을 뽑지 못했어요")
-    return shots
+    return shots, step
+
+
+def text_cuts(text_frames: list[float], step: float, duration: float) -> list[tuple[float, float]]:
+    """글자가 박힌 장면 시각들 → 잘라낼 구간(앞뒤 반 간격씩, 붙어 있으면 합침)."""
+    ranges: list[list[float]] = []
+    for t in sorted(text_frames):
+        a, b = max(0.0, t - step / 2), min(duration, t + step / 2)
+        if ranges and a <= ranges[-1][1] + 0.05:
+            ranges[-1][1] = max(ranges[-1][1], b)
+        else:
+            ranges.append([a, b])
+    return [(round(a, 2), round(b, 2)) for a, b in ranges if b - a > 0.05]
+
+
+def kept_length(duration: float, cuts: list) -> float:
+    return duration - sum(b - a for a, b in cuts)
+
+
+def to_kept(t: float, cuts: list) -> float:
+    """원본 시각 → 글자 구간을 뺀 뒤의 시각(잘린 구간 안이면 그 구간 끝으로)."""
+    out = t
+    for a, b in cuts:
+        if t >= b:
+            out -= b - a
+        elif t > a:
+            out -= t - a
+    return max(0.0, out)
 
 
 # ---------- 대본 ----------
 
 SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘 나오는 '쇼핑쇼츠' 작가다.
 광고처럼 들리면 실패다. 친구가 "야 이거 봐봐" 하고 보여주는 느낌, 재미·공감·호기심으로 끝까지 보게 만든다.
+영상은 받은 그대로(순서·길이 그대로) 쓰고, 그 위에 내레이터 한 명의 내레이션과 자막만 얹는다. 다른 인물 목소리는 없다.
 
-[구성: 전체 말 20~35초, 6~10줄]
-1. 후킹(첫 줄, 2초 안): 스크롤을 멈추게 하는 한마디. 공감 질문·반전·의외의 상황·짧은 감탄. (예: "이거 쓰고 남편이 청소 담당 됐어요", "아직도 이렇게 해요?")
-   '대박', '꿀템', '필수템', '역대급' 같은 닳은 말로 시작하지 않는다.
-2. 불편 상황(짧은 콩트): 이 물건이 없을 때 겪는 짜증나는 순간을 등장인물 대사로 위트있게. 누구나 "아 나도" 할 장면.
+[구성: 6~10줄]
+1. 후킹(첫 줄, 영상 0초에 바로, 2초 안): 스크롤을 멈추게 하는 한마디. 공감 질문·반전·의외의 상황·짧은 감탄.
+   (예: "이거 쓰고 남편이 청소 담당 됐어요", "아직도 이렇게 해요?") '대박', '꿀템', '필수템', '역대급' 같은 닳은 말로 시작하지 않는다.
+2. 불편 상황: 이 물건이 없을 때 겪는 짜증나는 순간을 내레이터가 위트있게 그려준다. 누구나 "아 나도" 할 장면.
+   (남의 말을 흉내 낼 땐 "~라고 하죠" 처럼 내레이터 말로 녹인다)
 3. 해결: 영상 속 물건이 그 불편을 어떻게 없애는지. 영상에 실제로 보이는 동작·기능만 말한다.
 4. 마무리: 피식 웃게 하는 한마디 + 가벼운 참여 유도(예: "이거 필요한 사람 태그", "써본 사람 후기 좀"). "지금 구매하세요" 같은 판매 멘트 금지.
 
+[길이와 타이밍]
+- 내레이션 전체 길이는 '글자 박힌 장면을 뺀 영상 길이'에 맞춘다. 말 빠르기는 초당 약 7글자(띄어쓰기 제외).
+  영상보다 말이 길면 안 된다. 영상이 길면 줄 사이에 여유를 두고, 짧으면 줄 수를 줄인다.
+- at: 그 줄을 말하기 시작할 원본 영상 시각(초). 장면 사진의 시각을 보고 말과 맞는 장면에 맞춘다. 첫 줄은 0. 줄 순서대로 커져야 한다.
+
 [대사 규칙]
-- speaker 는 "내레이터" 또는 상황 속 인물(엄마, 아빠, 아이, 할머니, 남편, 아내, 자취생, 직장인 등 한국어 호칭).
-- 내레이터가 중심이고 인물 대사는 1~3줄. 인물은 장면에 맞게 남자·여자·아이·노인을 고른다.
 - 한 줄은 한 번에 말할 길이(대략 8~30자). 입으로 말하는 구어체, 짧게 끊어 리듬감 있게.
 - 숫자·영어는 읽는 대로 한글로 쓴다(예: "3초" → "삼 초", "USB" → "유에스비"). 괄호·이모지·특수기호 넣지 않는다.
 - 영상에 안 보이는 성능·가격·수치·효과는 지어내지 않는다. 의학적·과장 효능 금지.
 - emphasis: 그 줄에서 자막에 노란색으로 강조할 핵심 단어 하나(그 줄 text 안에 그대로 있는 말, 없으면 빈 문자열).
-- clip_start: 그 줄이 나오는 동안 보여줄 원본 영상의 시작 시각(초). 주어진 장면 사진의 시각을 보고 말과 맞는 장면을 고른다.
-  불편 상황 줄에서 영상에 그런 장면이 없으면 물건이 잘 보이는 장면을 쓴다. 후킹 줄은 가장 눈길 끄는 장면.
+
+[글자 박힌 장면]
+- text_frames: 장면 사진 중 화면에 자막·설명 글씨·광고 문구 같은 '덧입힌 글자'가 보이는 사진의 시각 목록.
+  이 장면들은 영상에서 잘라낸다(우리 자막과 겹치지 않게). 제품 자체에 인쇄된 로고·상표·버튼 글씨는 덧입힌 글자가 아니다. 없으면 빈 목록.
+  이 장면 시각에는 at 을 두지 않는다.
 
 [그 밖]
 - top_title: 영상 내내 위쪽에 떠 있는 제목. 궁금증을 남기는 짧은 문구(최대 2줄, 줄바꿈은 \\n, 한 줄 12자 이하).
-- cast: 대본에 나오는 모든 speaker 의 성별(male/female)·나이대(child/teen/young/middle/elder)·말투. 내레이터 포함.
 - shorts_title: 영상 제목(40자 이하, 궁금증. 페이스북 릴스·유튜브 제목에 씀).
 - 플랫폼별 설명(광고 고지는 프로그램이 따로 붙이니 쓰지 마라, 판매 멘트 없이):
   instagram: 공감 가는 2~3문장 + 댓글 유도 한 줄, 해시태그 5~8개.
@@ -173,34 +210,29 @@ SCHEMA = {
     "type": "object",
     "properties": {
         "top_title": {"type": "string"},
-        "cast": {"type": "array", "items": {"type": "object", "properties": {
-            "speaker": {"type": "string"},
-            "gender": {"type": "string", "enum": ["male", "female"]},
-            "age": {"type": "string", "enum": ["child", "teen", "young", "middle", "elder"]},
-            "tone": {"type": "string"}},
-            "required": ["speaker", "gender", "age", "tone"], "additionalProperties": False}},
+        "text_frames": {"type": "array", "items": {"type": "number"}},
         "lines": {"type": "array", "items": {"type": "object", "properties": {
-            "speaker": {"type": "string"},
             "text": {"type": "string"},
             "emphasis": {"type": "string"},
-            "clip_start": {"type": "number"}},
-            "required": ["speaker", "text", "emphasis", "clip_start"], "additionalProperties": False}},
+            "at": {"type": "number"}},
+            "required": ["text", "emphasis", "at"], "additionalProperties": False}},
         "shorts_title": {"type": "string"},
         "posts": {"type": "object", "properties": {p: {"type": "object", "properties": {
             "caption": {"type": "string"}, "hashtags": {"type": "array", "items": {"type": "string"}}},
             "required": ["caption", "hashtags"], "additionalProperties": False} for p in ("instagram", "facebook", "tiktok")},
             "required": ["instagram", "facebook", "tiktok"], "additionalProperties": False},
     },
-    "required": ["top_title", "cast", "lines", "shorts_title", "posts"],
+    "required": ["top_title", "text_frames", "lines", "shorts_title", "posts"],
     "additionalProperties": False,
 }
 
 
-def write_script(product: str, notes: str, shots: list[tuple[float, Path]], duration: float,
+def write_script(product: str, notes: str, shots: list[tuple[float, Path]], step: float, duration: float,
                  feedback: str | None = None, previous: dict | None = None, avoid: dict | None = None) -> dict:
     images = [(f"[장면 {t:.1f}초]", p.read_bytes()) for t, p in shots]
     prompt = (f"물품명: {product}\n" + (f"강조하고 싶은 점·메모: {notes}\n" if notes else "")
-              + f"원본 영상 길이: {duration:.1f}초. 위 사진들은 영상의 해당 시각 장면이다. clip_start 는 0~{max(0.0, duration - 0.5):.1f} 사이.\n")
+              + f"원본 영상 길이: {duration:.1f}초. 위 사진들은 약 {step:.1f}초 간격으로 뽑은 해당 시각 장면이다. "
+              f"at 은 0~{max(0.0, duration - 1):.1f} 사이.\n")
     if previous and feedback:
         prompt += ("\n[지난 대본]\n" + script_text(previous)
                    + f"\n\n[고칠 점] {feedback}\n고칠 점을 반영해 대본 전체를 다시 써라. 지적 안 한 좋은 부분은 살린다.")
@@ -209,48 +241,54 @@ def write_script(product: str, notes: str, shots: list[tuple[float, Path]], dura
     else:
         prompt += "\n이 물품을 소개하는 쇼핑쇼츠 대본을 써라."
     script = llm.ask_json(prompt, SCHEMA, system=SYSTEM, effort="medium", max_tokens=6000, images=images)
-    return normalize(script, duration)
+    return normalize(script, duration, step)
 
 
-def normalize(script: dict, duration: float) -> dict:
+def normalize(script: dict, duration: float, step: float = 1.0) -> dict:
+    cuts = text_cuts([float(t) for t in script.get("text_frames", [])], step, duration)
+    cut_note = ""
+    if cuts and (kept_length(duration, cuts) < 3 or kept_length(duration, cuts) < duration * 0.3):
+        cuts, cut_note = [], "영상 대부분에 글자가 있어서 자르지 않고 그대로 썼어요"
     lines = []
     for ln in script["lines"]:
         text = re.sub(r"\([^)]*\)|\[[^\]]*\]|（[^）]*）", " ", ln["text"])  # (웃음) 같은 지문은 읽지 않는다
         text = re.sub(r"\s+", " ", re.sub(r"[(){}\[\]*\"“”]", "", text)).strip()
         if not text:
             continue
-        speaker = (ln["speaker"] or NARRATOR).strip()
-        if speaker in ("나레이터", "내레이션", "나레이션", "narrator"):
-            speaker = NARRATOR
         emph = ln.get("emphasis", "").strip()
-        lines.append({"speaker": speaker, "text": text, "emphasis": emph if emph and emph in text else "",
-                      "clip_start": max(0.0, min(float(ln.get("clip_start") or 0), max(0.0, duration - 0.5)))})
+        lines.append({"speaker": NARRATOR, "text": text, "emphasis": emph if emph and emph in text else "",
+                      "at": max(0.0, min(float(ln.get("at") or 0), duration - 1))})
     if not lines:
         raise RuntimeError("대본이 비어 있어요")
-    cast = {c["speaker"]: c for c in script.get("cast", [])}
-    for c in list(cast.values()):
-        if c["speaker"] in ("나레이터", "내레이션", "나레이션", "narrator"):
-            cast[NARRATOR] = {**c, "speaker": NARRATOR}
-    for sp in {ln["speaker"] for ln in lines}:
-        cast.setdefault(sp, {"speaker": sp, "gender": "female", "age": "young", "tone": "밝고 자연스럽게"})
+    lines.sort(key=lambda ln: ln["at"])
     posts = {}
     for name, post in (script.get("posts") or {}).items():
         tags = [(t if t.startswith("#") else f"#{t}").replace(" ", "") for t in post.get("hashtags", []) if t.strip()]
         posts[name] = {"caption": post.get("caption", "").strip(), "hashtags": tags[:10]}
-    return {**script, "lines": lines, "cast": [cast[s] for s in dict.fromkeys(ln["speaker"] for ln in lines)],
-            "posts": posts, "duration": duration}
+    return {**script, "lines": lines, "cast": [{"speaker": NARRATOR}], "posts": posts, "duration": duration,
+            "cuts": cuts, "cut_note": cut_note, "kept": round(kept_length(duration, cuts), 2)}
 
 
-AGE_KO = {"child": "아이", "teen": "10대", "young": "20~30대", "middle": "40~50대", "elder": "노인"}
-GENDER_KO = {"male": "남", "female": "여"}
+def _spoken_sec(script: dict) -> float:
+    chars = sum(len(ln["text"].replace(" ", "")) for ln in script["lines"])
+    return chars / CHARS_PER_SEC + GAP * len(script["lines"])
 
 
 def script_text(script: dict) -> str:
     out = [f"📌 위쪽 제목: {script['top_title'].replace(chr(10), ' / ')}", ""]
     for ln in script["lines"]:
-        out.append(f"[{ln['speaker']}] {ln['text']}  ({ln['clip_start']:.0f}초 장면)")
-    cast = ", ".join(f"{c['speaker']}({GENDER_KO.get(c['gender'], '')}·{AGE_KO.get(c['age'], '')})" for c in script["cast"])
-    out += ["", f"🎙 목소리: {cast}"]
+        out.append(f"🎙 {ln['text']}  ({ln['at']:.0f}초~)")
+    out.append("")
+    cuts = script.get("cuts") or []
+    if cuts:
+        out.append("✂️ 원본 글자 있는 구간 빼기: " + ", ".join(f"{a:.1f}~{b:.1f}초" for a, b in cuts))
+    elif script.get("cut_note"):
+        out.append("✂️ " + script["cut_note"])
+    else:
+        out.append("✂️ 원본 영상 그대로 (자르는 곳 없음)")
+    kept, spoken = script.get("kept", script.get("duration", 0)), _spoken_sec(script)
+    out.append(f"⏱ 영상 {kept:.0f}초 · 내레이션 약 {spoken:.0f}초"
+               + (" (말이 더 길어서 끝 장면을 잠깐 멈춰요)" if spoken > kept + 0.5 else ""))
     return "\n".join(out)
 
 
@@ -293,16 +331,15 @@ def cast_voices(script: dict) -> dict[str, tuple[str, str]]:
             "type": "object", "properties": {"speaker": {"type": "string"}, "voice_id": {"type": "string"}},
             "required": ["speaker", "voice_id"], "additionalProperties": False}}},
             "required": ["cast"], "additionalProperties": False}
-        who = "\n".join(f"- {c['speaker']}: {GENDER_KO.get(c['gender'])}, {AGE_KO.get(c['age'])}, 말투 {c['tone']}" for c in need)
-        lines = "\n".join(f"[{ln['speaker']}] {ln['text']}" for ln in script["lines"])
+        who = "\n".join(f"- {c['speaker']}" for c in need)
+        lines = "\n".join(ln["text"] for ln in script["lines"])
         avoid = [by_id[v] for v in (db.kv_get("shorts_narrator_avoid") or "").split(",") if v in by_id]
-        prompt = ("한국어 쇼핑 쇼츠에 쓸 타입캐스트 목소리를 사람마다 하나씩 골라라.\n"
-                  "- 내레이터: 쇼핑쇼츠·유튜브 진행에 어울리는 밝고 또렷하고 리듬감 있는 목소리. 너무 홈쇼핑·뉴스 같거나 느린 낭독체는 피한다.\n"
-                  "- 상황 속 인물: 성별·나이가 맞고 실제 사람처럼 자연스러운 대화체 목소리. 아이는 child, 노인은 elder 나이를 우선.\n"
-                  "- 한국어 이름의 목소리를 우선하고, 사람마다 서로 다른 목소리. voice_id 는 목록에 있는 것만.\n"
+        prompt = ("한국어 쇼핑 쇼츠의 내레이터 목소리를 타입캐스트 목록에서 하나 골라라(speaker 는 '내레이터').\n"
+                  "- 쇼핑쇼츠·유튜브 진행에 어울리는 밝고 또렷하고 리듬감 있는, 실제 사람처럼 자연스러운 목소리.\n"
+                  "- 너무 홈쇼핑·뉴스 같거나 느린 낭독체, 과장된 캐릭터 목소리는 피한다.\n"
+                  "- 한국어 이름의 목소리를 우선. voice_id 는 목록에 있는 것만.\n"
                   + (f"- 내레이터로 이 목소리들은 쓰지 마라(사용자가 바꿔 달라고 함): {', '.join(voice._tc_name(v) for v in avoid)}\n"
                      if avoid and NARRATOR not in fixed else "")
-                  + (f"- 내레이터는 이미 {fixed[NARRATOR][1]} 로 정해져 있다. 다른 사람은 이 목소리와 겹치지 않게.\n" if NARRATOR in fixed else "")
                   + f"\n[고를 사람]\n{who}\n\n[대본]\n{lines}\n\n[목소리 목록: voice_id | 이름 | 성별 | 나이 | 용도]\n{catalog}")
         got = llm.ask_json(prompt, schema, max_tokens=2000)["cast"]
         for c in got:
@@ -439,22 +476,25 @@ def _layout(info: dict) -> str:
 
 
 def plan_timeline(script: dict, clips: list[np.ndarray]) -> tuple[list[float], list[tuple[float, float]], float]:
-    """장면 길이, 자막 (시작, 끝), 전체 길이."""
-    durs = [LEAD + len(c) / SR + GAP for c in clips]
-    timings, t = [], 0.0
-    for d, c in zip(durs, clips):
-        timings.append((t + LEAD, t + LEAD + len(c) / SR + 0.05))
-        t += d
-    return durs, timings, t
+    """줄마다 말 시작 시각(잘라낸 뒤 영상 기준), 자막 (시작, 끝), 전체 길이.
+    줄은 at 에 맞춰 시작하되 앞 줄과 겹치지 않게 밀린다. 말이 영상보다 길면 전체 길이가 늘어난다(끝 장면 멈춤)."""
+    cuts = script.get("cuts") or []
+    kept = script.get("kept") or script.get("duration") or 0
+    starts, timings, prev_end = [], [], 0.0
+    for i, (ln, c) in enumerate(zip(script["lines"], clips)):
+        start = 0.05 if i == 0 else max(to_kept(ln.get("at", 0.0), cuts), prev_end + GAP)
+        end = start + len(c) / SR
+        starts.append(start)
+        timings.append((start, end + 0.05))
+        prev_end = end
+    return starts, timings, max(float(kept), prev_end + 0.5)
 
 
-def voice_track(clips: list[np.ndarray], durs: list[float], total: float, out: Path) -> Path:
+def voice_track(clips: list[np.ndarray], starts: list[float], total: float, out: Path) -> Path:
     track = np.zeros(int(SR * (total + 0.5)), dtype=np.float32)
-    t = 0.0
-    for d, c in zip(durs, clips):
-        i = int(SR * (t + LEAD))
+    for t, c in zip(starts, clips):
+        i = int(SR * t)
         track[i:i + len(c)] += c[: max(0, len(track) - i)]
-        t += d
     peak = float(np.abs(track).max()) or 1.0
     track = track / peak * 0.95
     with wave.open(str(out), "wb") as w:
@@ -465,49 +505,40 @@ def voice_track(clips: list[np.ndarray], durs: list[float], total: float, out: P
     return out
 
 
-def _segment(src: Path, info: dict, start: float, dur: float, out: Path) -> Path:
-    """원본 영상의 start 부터 dur 초를 세로 화면으로. 영상 끝을 넘으면 처음부터 이어서(반복) 쓴다."""
-    D = info["duration"]
-    if dur < D:
-        start = min(start, max(0.0, D - dur - 0.05))
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1", "-ss", f"{start:.2f}", "-i", str(src)]
-    if not info["audio"]:
-        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
-    cmd += ["-t", f"{dur:.3f}", "-filter_complex", f"[0:v]{_layout(info)},fps={FPS},format=yuv420p[v]",
-            "-map", "[v]", "-map", "0:a:0" if info["audio"] else "1:a:0",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(out)]
-    subprocess.run(cmd, check=True)
-    return out
+def _keep_expr(cuts: list) -> str:
+    return "not(" + "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in cuts) + ")"
 
 
 def render(post_id: int, script: dict, clips: list[np.ndarray], src: Path) -> Path:
+    """원본 영상을 받은 그대로(글자 구간만 빼고) 세로 화면에 맞추고 자막·내레이션을 얹는다."""
     d = work_dir(post_id)
     info = probe(src)
-    durs, timings, total = plan_timeline(script, clips)
-    seg_dir = d / "segments"
-    shutil.rmtree(seg_dir, ignore_errors=True)
-    seg_dir.mkdir()
-    segs = [_segment(src, info, ln["clip_start"], dur, seg_dir / f"s{i:02d}.mp4")
-            for i, (ln, dur) in enumerate(zip(script["lines"], durs))]
-    (seg_dir / "list.txt").write_text("".join(f"file '{p.name}'\n" for p in segs))
-    joined = seg_dir / "joined.mp4"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(seg_dir / "list.txt"),
-                    "-c", "copy", str(joined)], check=True)
-    vwav = voice_track(clips, durs, total, d / "voice.wav")
+    cuts = [tuple(c) for c in script.get("cuts") or []]
+    kept = kept_length(info["duration"], cuts)
+    script = {**script, "kept": kept}
+    starts, timings, total = plan_timeline(script, clips)
+    vwav = voice_track(clips, starts, total, d / "voice.wav")
     ass = build_ass(script, timings, total, d / "subs.ass")
     orig_vol = float(env("SHORTS_ORIG_VOLUME", "0.15"))
+    pad = max(0.0, total - kept) + 0.5
     out = d / f"shorts-{post_id}.mp4"
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(joined), "-i", str(vwav)]
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src)]
+    if not info["audio"]:
+        cmd += ["-f", "lavfi", "-t", f"{info['duration']:.2f}", "-i", "anullsrc=r=48000:cl=stereo"]
+    cmd += ["-i", str(vwav)]
+    a_in, v_in = ("0:a", 1) if info["audio"] else ("1:a", 2)
+    sel = f"select='{_keep_expr(cuts)}',setpts=N/{FPS}/TB," if cuts else ""
+    asel = f"aselect='{_keep_expr(cuts)}',asetpts=N/SR/TB," if cuts else ""
     ass_path = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-    parts = [f"[0:v]subtitles='{ass_path}'[v]",
-             f"[0:a]volume={orig_vol}[o]",
-             "[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.6[vo]"]
-    parts.append("[vo][o]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
+    parts = [f"[0:v]fps={FPS},{sel}{_layout(info)},tpad=stop_mode=clone:stop_duration={pad:.2f},"
+             f"subtitles='{ass_path}',format=yuv420p[v]",
+             f"[{a_in}]{asel}aresample=48000,aformat=channel_layouts=stereo,volume={orig_vol},apad[o]",
+             f"[{v_in}:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.6[vo]",
+             "[vo][o]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]"]
     cmd += ["-filter_complex", ";".join(parts), "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", str(FPS),
             "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", "-t", f"{total:.2f}", str(out)]
     subprocess.run(cmd, check=True)
-    shutil.rmtree(seg_dir, ignore_errors=True)
     return out
 
 
@@ -520,7 +551,7 @@ def _buttons(*rows):
 def send_script(post_id: int, script: dict, product: str) -> None:
     telegram.send_text(f"📝 #{post_id} [{product}] 쇼츠 대본이에요. 괜찮으면 ✅ 를 눌러 주세요(그때 목소리·영상을 만들어요).")
     telegram.send_text(script_text(script))
-    telegram.send_text(f"#{post_id} 대본 어때요?\n고칠 곳은 ✏️ 를 누르고 답장으로 보내 주세요. (예: '후킹 더 세게', '할머니 대신 남편으로')",
+    telegram.send_text(f"#{post_id} 대본 어때요?\n고칠 곳은 ✏️ 를 누르고 답장으로 보내 주세요. (예: '후킹 더 세게', '마지막 멘트 바꿔줘')",
                        reply_markup=_buttons([("✅ 영상 만들기", f"smake:{post_id}")],
                                              [("✏️ 고치기", f"sfix:{post_id}"), ("🔄 다른 버전", f"sredo:{post_id}")],
                                              [("🗑 버리기", f"discard:{post_id}")]))
@@ -533,9 +564,9 @@ def prepare(post_id: int, feedback: str | None = None, other: bool = False) -> N
     try:
         video = source_video(post_id)
         info = probe(video)
-        shots = frames(video, info["duration"], work_dir(post_id) / "frames")
+        shots, step = frames(video, info["duration"], work_dir(post_id) / "frames")
         old = json.loads(row["script"]) if row["script"] else None
-        script = write_script(src_info["product"], src_info.get("notes", ""), shots, info["duration"],
+        script = write_script(src_info["product"], src_info.get("notes", ""), shots, step, info["duration"],
                               feedback=feedback, previous=old if feedback else None, avoid=old if other else None)
     except Exception as e:
         db.update(post_id, status="failed", error=str(e)[:500])
