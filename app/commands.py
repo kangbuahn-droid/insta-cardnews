@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import db, images as imagegen, instagram, maintenance, performance, posting, shorts, telegram, voice, xhs, youtube
+from . import db, images as imagegen, instagram, links, maintenance, performance, posting, shorts, telegram, voice, xhs, youtube
 from .common import CHANNELS, background
 from .config import DATA_DIR
 from .pipeline import (ai_animation, animation_for, more_candidates, offer_candidates, pick_candidate, prepare, produce, revise,
@@ -51,7 +51,25 @@ def flush_albums(force: bool = False) -> None:
     for group, a in list(_albums.items()):
         if force or time.time() - a["ts"] >= 2:
             del _albums[group]
-            _accept_video(a["items"], a["caption"])
+            if a.get("photos"):  # 상품 사진 여러 장 → 검색어
+                _photo_search(a["items"], a["caption"])
+            else:
+                _accept_video(a["items"], a["caption"])
+
+
+def _photo_in(msg: dict) -> str | None:
+    """상품 사진(file_id). 텔레그램 '사진'은 늘 jpeg. 파일로 보낸 jpeg 도 받는다."""
+    if msg.get("photo"):
+        return msg["photo"][-1]["file_id"]  # 가장 큰 크기
+    doc = msg.get("document") or {}
+    if doc.get("mime_type") in ("image/jpeg", "image/jpg"):
+        return doc["file_id"]
+    return None
+
+
+def _photo_search(photos: list[str], caption: str) -> None:
+    telegram.send_text(f"🔎 사진 {len(photos)}장 보고 더우인·샤오홍슈 검색어 찾는 중… (10~20초)")
+    xhs.reply_in_background(caption, photos)
 
 
 # ---------- 버튼 ----------
@@ -198,14 +216,16 @@ def _accept_video(infos: list[dict], text: str) -> None:
         infos = infos[:shorts.MAX_VIDEOS]
     if not text.strip():
         db.kv_set("shorts_pending", json.dumps(infos))
-        telegram.send_text(f"영상 {len(infos)}개 받았어요! 어떤 물품인지 이름을 보내 주세요. (예: 무선 미니 청소기)\n"
+        what = "영상 링크" if infos[0].get("url") else "영상"
+        telegram.send_text(f"{what} {len(infos)}개 받았어요! 어떤 물품인지 이름을 보내 주세요. (예: 무선 미니 청소기)\n"
                            "둘째 줄부터 강조하고 싶은 점을 적어도 돼요." + note)
         return
     db.kv_set("shorts_pending", "")
     post_id = shorts.accept(infos, text)
     product = text.strip().partition("\n")[0]
     if background("쇼츠 대본", lambda: shorts.prepare(post_id)):
-        telegram.send_text(f"#{post_id} [{product}] 영상 {len(infos)}개 접수했어요. 영상을 보고 대본 쓰는 중… "
+        fetch = "링크에서 영상을 내려받고 " if infos[0].get("url") else ""
+        telegram.send_text(f"#{post_id} [{product}] 영상 {len(infos)}개 접수했어요. {fetch}영상을 보고 대본 쓰는 중… "
                            "(1~3분, 대본이 먼저 와요)" + note)
     else:
         telegram.send_text(f"#{post_id} 접수했어요. 지금 다른 작업 중이라 끝나면 '/make {post_id}' 로 시작해 주세요.")
@@ -232,7 +252,8 @@ def cmd_help(text: str) -> None:
         "2. 대본이 먼저 와요 → ✅ 영상 만들기 / 🔇 원본 소리 없이 만들기 / ✏️ 고치기 / 🔄 다른 버전",
         "3. 완성 영상 + 복사용 제목·설명·해시태그가 와요.",
         "",
-        "🇨🇳 샤오홍슈 검색어: 영상 없이 상품 제목만 붙여넣으면 중국어 검색어를 알려줘요. (/cn 상품제목 도 돼요)",
+        "🇨🇳 영상 찾기: 상품 사진을 올리거나 상품 제목을 붙여넣으면 더우인·샤오홍슈 중국어 검색어를 알려줘요. (/cn 상품제목 도 돼요)",
+        "🔗 영상 링크: 더우인·샤오홍슈 영상 링크를 붙여넣으면 내려받아 쇼츠로 만들어요. 링크 아래 줄에 물품명(그 아래 강조점·링크번호, 선택).",
         "",
         "/make 번호 그 번호 대본 다시 받기",
         "/narrator 내레이터 목소리를 다음 영상부터 새로 고르기",
@@ -519,6 +540,12 @@ def _handle_message(msg: dict) -> None:
         if msg.get("media_group_id"):
             return _album_add(str(msg["media_group_id"]), info, msg.get("caption") or "")
         return _accept_video([info], msg.get("caption") or "")
+    if photo := _photo_in(msg):  # 상품 사진 → 더우인·샤오홍슈 검색어
+        if msg.get("media_group_id"):
+            _album_add(str(msg["media_group_id"]), photo, msg.get("caption") or "")
+            _albums[str(msg["media_group_id"])]["photos"] = True
+            return None
+        return _photo_search([photo], msg.get("caption") or "")
     text = (msg.get("text") or "").strip()
     reply_to = msg.get("reply_to_message", {}).get("message_id")
     if reply_to and (pid := db.kv_get(f"sfix_msg:{reply_to}")):  # 쇼츠 [✏️ 고치기]에 단 답장
@@ -554,6 +581,9 @@ def _handle_message(msg: dict) -> None:
             "이 대화에 키를 보내면 안 돼요. 방금 메시지는 길게 눌러 삭제하고, 노출된 키는 재발급하는 걸 권해요."
         )
         return
+    urls, rest = links.split_text(text)
+    if urls:  # 더우인·샤오홍슈 등 영상 링크 → 내려받아 쇼츠로(나머지 줄 = 물품명·메모)
+        return _accept_video([{"url": u} for u in urls], rest)
     pending = db.kv_get("shorts_pending")
     if pending and text:  # 영상만 먼저 왔으면 이 글이 물품명
         infos = json.loads(pending)
