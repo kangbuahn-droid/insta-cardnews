@@ -287,7 +287,7 @@ def _fake_shorts_script(prompt, schema, **k):
             "posts": {p: {"hook": "❄️아직도 손으로 치우세요?", "empathy": "부스러기 보면 한숨 나오죠?", "solution": "이제 한 번에 끝!",
                           "product": "🧹 무선 미니 청소기", "features": ["✓ 한 손으로 슥", "가벼운 무게"],
                           "recommend": "아이 키우는 집이라면 꼭🙌", "hashtags": tags}
-                      for p, tags in (("instagram", ["청소", "#살림"]), ("facebook", ["#살림"]), ("tiktok", ["#추천"]))}}
+                      for p, tags in (("instagram", ["청소", "#살림"]), ("facebook", ["#살림"]), ("tiktok", ["#추천"]), ("youtube", ["#청소기", "#Shorts"]))}}
 
 
 @pytest.fixture
@@ -334,9 +334,12 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     assert made["width"] == 1080 and 2.5 < made["duration"] < 2.9  # 남긴 영상 길이 그대로(끝 장면 멈춤 없음)
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
     t = texts(sent)
-    assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3 and t.count("댓글에 '먼지' 남겨주세요!") == 3
+    assert "틱톡" in t and "페이스북" in t and t.count("쿠팡 파트너스 활동의 일환으로") == 5 and t.count("댓글에 '먼지' 남겨주세요!") == 3
     assert "sendDocument" in [m for m, _ in sent] and "커버 이미지" in t and "첫 화면 문구: 아직도 손으로 치워요?" in t
-    assert t.count("👉 430번 검색!") == 3 and "🧹 무선 미니 청소기\n✓ 한 손으로 슥\n✓ 가벼운 무게" in t
+    assert "유튜브 쇼츠 제목 (길게 눌러 복사)\n\n제목 #shorts" in t and "#Shorts" not in t
+    assert "고정 댓글의 링크를 확인해 주세요!" in t and "채널 프로필 링크 👉 430번 검색!" in t and "#shorts #청소기" in t
+    assert "🛒 🧹 무선 미니 청소기 구매 링크 👇\n(여기에 쿠팡 파트너스 링크 붙여넣기)" in t
+    assert t.count("👉 430번 검색!") == 4 and "🧹 무선 미니 청소기\n✓ 한 손으로 슥\n✓ 가벼운 무게" in t
     assert json.loads(db.get(pid)["source"])["notes"] == "한 손으로 쓰는 게 장점"
 
 

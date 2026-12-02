@@ -286,17 +286,19 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
   line1: 흰 글씨. 상황·질문으로 시선 끌기, 9자 이하 (예: "아직도 손으로 긁어요?", "이게 의자야?", "냥이 급수기인데")
   line2: 빨간 글씨. 반전·펀치라인, 9자 이하 (예: "이젠 버튼 하나로 끝!", "책상도 된다고??", "집사의 힐링템")
 - cover: 커버 이미지로 쓸 장면(영상 번호, 시각). 제품이 가장 잘, 크게, 매력적으로 보이고 글자가 박히지 않은 장면.
-- shorts_title: 영상 제목(40자 이하, 궁금증. 페이스북 릴스·유튜브 제목에 씀).
-- 플랫폼별 설명(posts.instagram / facebook / tiktok). 모두 아래 칸을 채운다. 광고 고지·구매 안내·계정 아이디는 프로그램이 붙이니 쓰지 마라.
+- shorts_title: 영상 제목(40자 이하, 궁금증. 페이스북 릴스·유튜브 쇼츠 제목에 씀. #shorts 는 프로그램이 붙임).
+- 플랫폼별 설명(posts.instagram / facebook / tiktok / youtube). 모두 아래 칸을 채운다. 광고 고지·구매 안내·계정 아이디는 프로그램이 붙이니 쓰지 마라.
   hook: 이모지 하나 + 공감 가는 질문 한 줄 (예: "❄️겨울철 자동차 성에, 아직도 손으로 긁으세요?")
   empathy: 그 불편한 상황을 그려주는 한 문장 (예: "추운 아침 출근하려는데 앞유리가 꽁꽁 얼어 있으면 정말 난감하죠?")
   solution: 짧은 해결 한 줄 (예: "이제 손 시리게 긁지 마세요!")
   product: 제품을 나타내는 이모지 하나 + 짧은 제품 이름 (예: "🚗 무선 전동 제설기")
   features: 특징 3~4개, 각 15자 안팎의 짧은 구 (예: "버튼 하나로 360도 회전 제설"). 영상에 보이거나 사용자가 메모로 알려준 것만. 수치(용량·무게 등)는 메모에 있을 때만.
   recommend: 이런 분께 추천하는 1~2줄 + 끝에 이모지 (예: "특히 야외 주차 자주 하시는 분들이라면\n올겨울 미리 챙겨두세요🙌")
-  hashtags: instagram 5~8개, facebook 2~3개, tiktok 3~5개(#추천 같은 큰 태그 1개 포함 가능).
-  플랫폼마다 말투만 살짝 다르게: instagram 기본, facebook 조금 더 이야기체, tiktok 더 짧고 톡 쏘게.
+  hashtags: instagram 5~8개, facebook 2~3개, tiktok 3~5개(#추천 같은 큰 태그 1개 포함 가능), youtube 3~4개(#shorts 는 빼고).
+  플랫폼마다 말투만 살짝 다르게: instagram 기본, facebook 조금 더 이야기체, tiktok 더 짧고 톡 쏘게, youtube 검색에 걸리게 제품 종류 낱말을 넣어서.
 """
+
+PLATFORM_KEYS = ("instagram", "facebook", "tiktok", "youtube")
 
 SCHEMA = {
     "type": "object",
@@ -325,8 +327,8 @@ SCHEMA = {
             "product": {"type": "string"}, "features": {"type": "array", "items": {"type": "string"}},
             "recommend": {"type": "string"}, "hashtags": {"type": "array", "items": {"type": "string"}}},
             "required": ["hook", "empathy", "solution", "product", "features", "recommend", "hashtags"],
-            "additionalProperties": False} for p in ("instagram", "facebook", "tiktok")},
-            "required": ["instagram", "facebook", "tiktok"], "additionalProperties": False},
+            "additionalProperties": False} for p in PLATFORM_KEYS},
+            "required": list(PLATFORM_KEYS), "additionalProperties": False},
     },
     "required": ["hook", "cover", "text_frames", "segments", "lines", "comment_word", "shorts_title", "posts"],
     "additionalProperties": False,
@@ -484,8 +486,9 @@ def script_text(script: dict) -> str:
     return "\n".join(out)
 
 
-PLATFORMS = {"instagram": "인스타그램 릴스", "facebook": "페이스북 릴스", "tiktok": "틱톡"}
-AD_NOTE = "광고 | 이 영상은 제휴 마케팅 활동의 일환으로, 구매 시 일정액의 수수료를 받을 수 있습니다."
+PLATFORMS = {"instagram": "인스타그램 릴스", "facebook": "페이스북 릴스", "tiktok": "틱톡", "youtube": "유튜브 쇼츠"}
+# 쿠팡 파트너스 지정 고지 문구(2026-12-02 사용자 승인). SHORTS_AD_NOTE 로 바꿀 수 있다
+AD_NOTE = "이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다."
 
 
 def ad_label() -> str:
@@ -516,11 +519,33 @@ def split_notes(notes: str) -> tuple[str, str]:
     return "\n".join(keep).strip(), no
 
 
+def ad_note() -> str:
+    return (env("SHORTS_AD_NOTE", AD_NOTE) or "").strip()
+
+
+def youtube_title(script: dict) -> str:
+    """유튜브 쇼츠 제목: AI 제목 + #shorts (100자 제한)."""
+    t = (script.get("shorts_title") or "").strip()
+    if "#shorts" not in t.lower():
+        t = (t + " #shorts").strip()
+    return t[:100]
+
+
+def pinned_comment(script: dict, product: str = "") -> str:
+    """유튜브 고정 댓글용 문구. 쿠팡 링크 자리는 사용자가 붙여 넣는다."""
+    name = ((script.get("posts") or {}).get("youtube") or {}).get("product") or product or "제품"
+    return "\n\n".join(b for b in [
+        ad_note(),
+        f"🛒 {name} 구매 링크 👇\n(여기에 쿠팡 파트너스 링크 붙여넣기)",
+        "링크 눌러서 자세히 보시고, 궁금한 점은 댓글로 남겨주세요 😊"] if b)
+
+
 def caption_text(script: dict, platform: str = "instagram") -> str:
     """플랫폼별 복사용 설명(사용자가 준 예시 형식):
     광고 고지 → 후킹 → 공감 → 해결 → 제품명 → ✓ 특징 → 추천 → 구매 안내(댓글 단어·링크 번호) → 계정 → 해시태그."""
-    post = (script.get("posts") or {}).get(platform) or {}
-    note = (env("SHORTS_AD_NOTE", AD_NOTE) or "").strip()
+    posts = script.get("posts") or {}
+    post = posts.get(platform) or posts.get("instagram") or {}  # 예전 대본엔 youtube 칸이 없다
+    note = ad_note()
     word = script.get("comment_word") or "링크"
     no = script.get("link_no") or ""
     blocks = [note, post.get("hook", ""), post.get("empathy", ""), post.get("solution", ""),
@@ -528,12 +553,19 @@ def caption_text(script: dict, platform: str = "instagram") -> str:
               post.get("recommend", "")]
     if post.get("caption"):  # 예전 형식 대본
         blocks = [note, post["caption"]]
-    buy = ["🛒 구매 정보가 궁금하다면?", f"📌 팔로우 후, 댓글에 '{word}' 남겨주세요!"]
-    buy.append(f"📌 또는 프로필 링크 클릭 👉 {no}번 검색!" if no else "📌 또는 프로필 링크 클릭 👉 (번호)번 검색!")
-    buy.append("📩 팔로우하셔야 누락없이 메세지 도착해요!")
+    tags = list(post.get("hashtags", []))
+    if platform == "youtube":  # 쇼츠 설명란 링크는 잘 안 눌려서 고정 댓글·채널 링크로 안내
+        buy = ["🛒 구매 정보가 궁금하다면?", "📌 고정 댓글의 링크를 확인해 주세요!",
+               f"📌 또는 채널 프로필 링크 👉 {no}번 검색!" if no else "📌 또는 채널 프로필 링크 👉 (번호)번 검색!",
+               "🔔 구독하시면 생활 꿀템 소식을 먼저 받아보실 수 있어요!"]
+        tags = ["#shorts"] + [t for t in tags if t.lower() != "#shorts"]
+    else:
+        buy = ["🛒 구매 정보가 궁금하다면?", f"📌 팔로우 후, 댓글에 '{word}' 남겨주세요!",
+               f"📌 또는 프로필 링크 클릭 👉 {no}번 검색!" if no else "📌 또는 프로필 링크 클릭 👉 (번호)번 검색!",
+               "📩 팔로우하셔야 누락없이 메세지 도착해요!"]
     if h := handle():
         buy.append(h)
-    blocks += ["\n".join(buy), " ".join(post.get("hashtags", []))]
+    blocks += ["\n".join(buy), " ".join(tags)]
     return "\n\n".join(b.strip() for b in blocks if b and b.strip())
 
 
@@ -953,8 +985,7 @@ def deliver(post_id: int, product: str, script: dict, video: Path, cast_note: st
         telegram.send_file(cover, "🖼 커버 이미지 (올릴 때 '커버 편집'에서 이 사진을 고르면 첫 화면이 돼요)",
                            name=f"cover-{post_id}.jpg", mime="image/jpeg")
     telegram.send_text("📋 영상 제목 (길게 눌러 복사)\n\n" + script["shorts_title"])
-    for key, name in PLATFORMS.items():
-        telegram.send_text(f"📋 {name} 설명·해시태그 (길게 눌러 복사)\n\n" + caption_text(script, key))
+    send_captions(script, product)
     telegram.send_text(f"#{post_id} 고치고 싶으면 ✏️ 를 누르고 답장으로 알려 주세요(대본부터 다시 와요).",
                        reply_markup=_buttons([("✏️ 고쳐서 다시", f"sfix:{post_id}"), ("🔄 다른 버전", f"sredo:{post_id}")],
                                              [("🎙 내레이터 목소리 바꾸기", f"snarr:{post_id}")]))
@@ -968,9 +999,18 @@ def set_link_no(post_id: int, no: str) -> bool:
     script = json.loads(row["script"])
     script["link_no"] = no
     db.update(post_id, script=script)
-    for key, name in PLATFORMS.items():
-        telegram.send_text(f"📋 {name} 설명·해시태그 (길게 눌러 복사)\n\n" + caption_text(script, key))
+    send_captions(script, json.loads(row["source"] or "{}").get("product", ""))
     return True
+
+
+def send_captions(script: dict, product: str = "") -> None:
+    """플랫폼별 설명글. 유튜브는 제목(#shorts)·설명·고정 댓글을 따로 보낸다."""
+    for key, name in PLATFORMS.items():
+        if key == "youtube":
+            telegram.send_text("📋 유튜브 쇼츠 제목 (길게 눌러 복사)\n\n" + youtube_title(script))
+        telegram.send_text(f"📋 {name} 설명·해시태그 (길게 눌러 복사)\n\n" + caption_text(script, key))
+    telegram.send_text("📌 유튜브 고정 댓글 (올린 뒤 댓글로 달고 '고정' 하세요. 쿠팡 링크만 바꿔 넣으면 돼요)\n\n"
+                       + pinned_comment(script, product))
 
 
 def reset_narrator() -> None:
