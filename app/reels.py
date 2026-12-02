@@ -16,7 +16,6 @@ from . import music_gen
 from .config import ROOT, Channel, env
 
 MUSIC_DIR = ROOT / "music"
-MOODS = ["upbeat", "calm", "serious", "tense"]
 AUDIO_EXT = {".mp3", ".m4a", ".wav", ".aac", ".ogg"}
 
 W, H, FPS = 1080, 1920, 30

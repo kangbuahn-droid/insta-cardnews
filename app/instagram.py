@@ -136,10 +136,6 @@ def publish_reels(channel: Channel, video_url: str, caption: str) -> str:
     return published["id"]
 
 
-def publishing_quota(channel: Channel) -> dict:
-    """최근 24시간 게시 사용량."""
-    return _call("GET", f"{channel.ig_user_id}/content_publishing_limit", _token(channel),
-                 fields="quota_usage,config")
 
 
 # 게시물 성과. 계정/토큰 종류에 따라 지원 지표가 달라서 큰 목록부터 줄여가며 시도한다.

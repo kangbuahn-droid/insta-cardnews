@@ -107,18 +107,6 @@ def _reverb(x: np.ndarray, rng, seconds: float = 1.6, mix: float = 0.25) -> np.n
     return x * (1 - mix) + wet * mix
 
 
-def _piano(freq: float, n: int, rng) -> np.ndarray:
-    """부드러운 피아노 느낌: 배음마다 빨리 사라지는 감쇠 + 망치 소리 살짝."""
-    t = np.arange(n) / SR
-    out = np.zeros(n)
-    for k, amp in enumerate([1, 0.45, 0.22, 0.12, 0.06], start=1):
-        f = freq * k * (1 + 0.0004 * k * k)  # 피아노 특유의 살짝 어긋난 배음
-        out += amp * np.sin(2 * np.pi * f * t) * np.exp(-t * (1.1 + 0.9 * k))
-    hammer = rng.standard_normal(min(n, int(0.01 * SR))) * 0.04
-    out[: len(hammer)] += hammer
-    att = min(n, int(0.004 * SR))
-    out[:att] *= np.linspace(0, 1, att)
-    return out
 
 
 def _strings(freq: float, n: int, swell: float) -> np.ndarray:
