@@ -418,6 +418,24 @@ def test_text_cuts_and_timeline():
     assert s["lines"][-1]["cta"] and "댓글에 링크" in s["lines"][-1]["text"]
 
 
+def test_small_subtitles_are_blurred_not_cut(tmp_path, small_video):
+    import numpy as np
+
+    from app import shorts
+    vids = [{"duration": 4.0, "step": 1.0}]
+    frames = [{"video": 1, "t": 1.5, "x": 0.1, "y": 0.8, "w": 0.8, "h": 0.1},
+              {"video": 1, "t": 2.5, "x": 0.2, "y": 0.75, "w": 0.6, "h": 0.12}]
+    s = shorts.normalize({"text_frames": frames, "segments": [],
+                          "lines": [{"text": "x", "emphasis": "", "video": 1, "at": 0}]}, vids)
+    assert s["segments"] == [{"video": 0, "start": 0.0, "end": 4.0}] and not s["text_cuts"]
+    (r,) = s["text_blurs"]["0"]
+    assert r[0] == 0.85 and r[1] == 3.15 and abs(r[2] - 0.08) < 1e-6 and abs(r[3] - 0.73) < 1e-6
+    assert "흐리게" in shorts.script_text({**s, "top_title": "", "videos": vids})
+    shorts.work_dir(9999)
+    out = shorts.render(9999, s, [np.zeros(shorts.SR, dtype=np.float32)] * 2, [small_video])
+    assert abs(shorts.probe(out)["duration"] - 4.0) < 0.2
+
+
 def test_shorts_subtitles(tmp_path):
     from app import shorts
     assert all(len(c) <= 30 for c in shorts.chunks("청소기 꺼내기 귀찮을 때, 이거 하나면 손에 들고 바로 끝나요 진짜로 정말 편해요"))

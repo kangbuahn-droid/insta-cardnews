@@ -166,6 +166,46 @@ def text_cuts(text_frames: list[float], step: float, duration: float) -> list[tu
     return [(round(a, 2), round(b, 2)) for a, b in ranges if b - a > 0.05]
 
 
+BIG_TEXT = 0.3   # 글자 상자가 화면의 30% 넘게 덮으면 흐리게 가리지 않고 그 구간을 뺀다
+BOX_PAD = 0.02   # 글자 상자 둘레 여유(화면 비율)
+
+
+def text_regions(frames: list[dict], step: float, duration: float) -> list[list[float]]:
+    """글자 박힌 장면들 [{t, x, y, w, h}] → [시작, 끝, x, y, w, h] 구간(이어진 장면은 합치고 상자는 합집합).
+    x·y·w·h 는 화면 비율(0~1). 상자가 없으면 화면 전체로 본다."""
+    out: list[list[float]] = []
+    for f in sorted(frames, key=lambda f: f["t"]):
+        t = float(f["t"])
+        a, b = max(0.0, t - step / 2 - 0.15), min(duration, t + step / 2 + 0.15)
+        x, y = float(f.get("x", 0)), float(f.get("y", 0))
+        w, h = float(f.get("w", 1) or 1), float(f.get("h", 1) or 1)
+        x0, y0 = max(0.0, x - BOX_PAD), max(0.0, y - BOX_PAD)
+        x1, y1 = min(1.0, x + w + BOX_PAD), min(1.0, y + h + BOX_PAD)
+        if out and a <= out[-1][1] + 0.05:
+            r = out[-1]
+            rx1, ry1 = r[2] + r[4], r[3] + r[5]
+            r[1] = max(r[1], b)
+            r[2], r[3] = min(r[2], x0), min(r[3], y0)
+            r[4], r[5] = max(rx1, x1) - r[2], max(ry1, y1) - r[3]
+        else:
+            out.append([a, b, x0, y0, x1 - x0, y1 - y0])
+    return [[round(v, 3) for v in r] for r in out if r[1] - r[0] > 0.05]
+
+
+def _blur_filter(regions: list, info: dict, k: int) -> tuple[str, str]:
+    """구간 동안 글자 상자 부분만 강하게 흐리게(원본 화면 크기 기준). 원본 프레임 시각 t 기준."""
+    chain, last = [], f"bin{k}"
+    for i, (a, b, x, y, w, h) in enumerate(regions):
+        W0, H0 = info["width"], info["height"]
+        bw, bh = max(16, int(w * W0) // 2 * 2), max(16, int(h * H0) // 2 * 2)
+        bx, by = min(int(x * W0), W0 - bw), min(int(y * H0), H0 - bh)
+        chain.append(f"[{last}]split[m{k}_{i}][c{k}_{i}];[c{k}_{i}]crop={bw}:{bh}:{bx}:{by},"
+                     f"gblur=sigma=28:steps=3,eq=brightness=-0.03[bl{k}_{i}];"
+                     f"[m{k}_{i}][bl{k}_{i}]overlay={bx}:{by}:enable='between(t,{a:.3f},{b:.3f})'[o{k}_{i}]")
+        last = f"o{k}_{i}"
+    return ";".join(chain), last
+
+
 def subtract(a: float, b: float, cuts: list) -> list[tuple[float, float]]:
     """[a, b] 구간에서 cuts 를 뺀 조각들(0.4초 미만 조각은 버림)."""
     pieces, cur = [], a
@@ -233,8 +273,10 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
 - emphasis: 그 줄에서 자막에 노란색으로 강조할 핵심 단어 하나(그 줄 text 안에 그대로 있는 말, 없으면 빈 문자열).
 
 [글자 박힌 장면]
-- text_frames: 장면 사진 중 화면에 자막·설명 글씨·광고 문구 같은 '덧입힌 글자'가 보이는 사진들(영상 번호, 시각).
-  이 장면들은 영상에서 잘라낸다(우리 자막과 겹치지 않게). 제품 자체에 인쇄된 로고·상표·버튼 글씨는 덧입힌 글자가 아니다. 없으면 빈 목록.
+- text_frames: 장면 사진 중 화면에 자막·설명 글씨·광고 문구·워터마크 같은 '덧입힌 글자'가 보이는 사진들(영상 번호, 시각)과
+  그 글자들을 모두 감싸는 상자 x, y, w, h(사진 크기 대비 비율 0~1, 왼쪽 위가 0,0). 상자는 글자에 딱 맞게.
+  프로그램이 이 상자 부분을 흐리게 가린다(글자가 화면 대부분이면 그 장면을 뺀다).
+  제품 자체에 인쇄된 로고·상표·버튼 글씨는 덧입힌 글자가 아니다. 없으면 빈 목록.
   이 장면에는 at 을 두지 않는다.
 
 [그 밖]
@@ -262,8 +304,9 @@ SCHEMA = {
         "cover": {"type": "object", "properties": {"video": {"type": "integer"}, "t": {"type": "number"}},
                   "required": ["video", "t"], "additionalProperties": False},
         "text_frames": {"type": "array", "items": {"type": "object", "properties": {
-            "video": {"type": "integer"}, "t": {"type": "number"}},
-            "required": ["video", "t"], "additionalProperties": False}},
+            "video": {"type": "integer"}, "t": {"type": "number"},
+            "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}},
+            "required": ["video", "t", "x", "y", "w", "h"], "additionalProperties": False}},
         "segments": {"type": "array", "items": {"type": "object", "properties": {
             "video": {"type": "integer"}, "start": {"type": "number"}, "end": {"type": "number"}},
             "required": ["video", "start", "end"], "additionalProperties": False}},
@@ -322,13 +365,16 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[(){}\[\]*\"“”]", "", text)).strip()
 
 
-def plan_segments(script: dict, videos: list[dict]) -> tuple[list[dict], dict, list[str]]:
+def plan_segments(script: dict, videos: list[dict]) -> tuple[list[dict], dict, list[str], dict]:
     """AI가 고른 구간 + 글자 구간 → 최종 구간 [{video, start, end}] (0부터 센 영상 번호), 영상별 글자 구간, 알림."""
     notes = []
     cuts: dict[int, list] = {}
+    blurs: dict[int, list] = {}
     for k, v in enumerate(videos):
-        ts = [float(f["t"]) for f in script.get("text_frames", []) if int(f.get("video", 1)) - 1 == k]
-        c = text_cuts(ts, v.get("step", 1.0), v["duration"])
+        fs = [f for f in script.get("text_frames", []) if int(f.get("video", 1)) - 1 == k]
+        regions = text_regions(fs, v.get("step", 1.0), v["duration"])
+        blurs[k] = [r for r in regions if r[4] * r[5] <= BIG_TEXT]  # 작은 글자: 그 부분만 흐리게
+        c = [(r[0], r[1]) for r in regions if r[4] * r[5] > BIG_TEXT]  # 큰 글자: 구간 빼기
         if c and kept_length(v["duration"], c) < max(1.5, v["duration"] * 0.3):
             c = []
             notes.append(f"영상{k + 1}은 대부분에 글자가 있어서 글자 구간을 자르지 않았어요")
@@ -357,11 +403,11 @@ def plan_segments(script: dict, videos: list[dict]) -> tuple[list[dict], dict, l
                 total += b - a
     if not segs:
         raise RuntimeError("쓸 수 있는 영상 구간이 없어요")
-    return segs, {k: c for k, c in cuts.items() if c}, notes
+    return segs, {k: c for k, c in cuts.items() if c}, notes, {str(k): b for k, b in blurs.items() if b}
 
 
 def normalize(script: dict, videos: list[dict]) -> dict:
-    segs, cuts, notes = plan_segments(script, videos)
+    segs, cuts, notes, blurs = plan_segments(script, videos)
     kept = sum(s["end"] - s["start"] for s in segs)
     lines = []
     for ln in script["lines"]:
@@ -387,6 +433,7 @@ def normalize(script: dict, videos: list[dict]) -> dict:
     return {**script, "lines": lines, "cast": [{"speaker": NARRATOR}], "posts": posts, "comment_word": word,
             "videos": [{"duration": v["duration"], "step": v.get("step", 1.0)} for v in videos],
             "segments": segs, "text_cuts": {str(k): c for k, c in cuts.items()}, "cut_notes": notes,
+            "text_blurs": blurs,
             "kept": round(kept, 2)}
 
 
@@ -413,6 +460,9 @@ def script_text(script: dict) -> str:
     else:
         out.append("🎞 편집: " + " → ".join(
             (f"영상{s['video'] + 1} " if many else "") + f"{s['start']:.1f}~{s['end']:.1f}초" for s in segs))
+    for k, b in (script.get("text_blurs") or {}).items():
+        out.append("🌫 " + (f"영상{int(k) + 1} " if many else "") + "원본 자막 흐리게 가리기: "
+                   + ", ".join(f"{r[0]:.1f}~{r[1]:.1f}초" for r in b))
     for k, c in (script.get("text_cuts") or {}).items():
         out.append("✂️ " + (f"영상{int(k) + 1} " if many else "") + "글자 있는 구간 빼기: "
                    + ", ".join(f"{a:.1f}~{b:.1f}초" for a, b in c))
@@ -746,7 +796,16 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]
             cmd += ["-f", "lavfi", "-t", f"{length:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
             ai = f"{n_in}:a"
             n_in += 1
-        parts.append(f"[{vi}:v]setpts=PTS-STARTPTS,fps={FPS},{_layout(info, k)},trim=0:{length:.3f},setpts=PTS-STARTPTS[v{k}]")
+        # 원본 자막 흐리게: 이 구간과 겹치는 것만, 구간 안 시각으로 바꿔서
+        regs = [[max(0.0, r[0] - sg["start"]), r[1] - sg["start"], *r[2:]]
+                for r in (script.get("text_blurs") or {}).get(str(sg["video"]), [])
+                if r[1] > sg["start"] and r[0] < sg["end"]]
+        src = f"[{vi}:v]setpts=PTS-STARTPTS,fps={FPS}"
+        if regs:
+            chain, last = _blur_filter(regs, info, k)
+            parts.append(f"{src}[bin{k}];{chain}")
+            src = f"[{last}]null"
+        parts.append(f"{src},{_layout(info, k)},trim=0:{length:.3f},setpts=PTS-STARTPTS[v{k}]")
         parts.append(f"[{ai}]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
                      f"apad,atrim=0:{length:.3f}[a{k}]")
         cat += f"[v{k}][a{k}]"
