@@ -1,0 +1,573 @@
+"""쇼핑쇼츠: 영상 1개 + 물품명 → 재미있게 소개하는 9:16 쇼츠(자막 + 목소리 + 배경음).
+
+흐름(텔레그램):
+1. 영상을 보내면서 설명란에 물품명(둘째 줄부터는 강조하고 싶은 점·메모, 선택)
+2. accept → prepare: 영상에서 장면 사진을 뽑아 AI가 보고 대본을 쓴다 → 대본 먼저 확인
+   [✅ 영상 만들기] [✏️ 고치기(답장)] [🔄 다른 버전] [🗑 버리기]
+3. produce: 타입캐스트로 줄마다 목소리 → 줄마다 원본 영상 구간을 잘라 세로로 맞춤 → 이어 붙이고
+   자막(ASS) + 목소리 + 원본 소리(작게) + 배경음 → 완성본과 복사용 제목·설명을 텔레그램으로
+
+대본 한 줄 = 한 사람의 한 마디 + 그때 보여줄 원본 영상 시작 시각(clip_start).
+목소리: 내레이터는 쇼핑쇼츠에 어울리는 밝은 목소리를 처음 한 번 고른 뒤 고정(채널 목소리),
+상황 속 인물(엄마·아이·할머니 등)은 대본의 성별·나이에 맞춰 AI가 매번 고른다.
+
+설정(.env, 모두 선택):
+SHORTS_TEMPO=1.12        말 빠르기(타입캐스트 audio_tempo)
+SHORTS_ORIG_VOLUME=0.15  원본 영상 소리 크기(0 이면 끔)
+SHORTS_MUSIC_VOLUME=0.10 배경음 크기(0 이면 끔)
+SHORTS_MAX_MB=20         받을 수 있는 영상 크기(텔레그램 봇 기본 한도 20MB)
+"""
+from __future__ import annotations
+
+import json
+import random
+import re
+import shutil
+import subprocess
+import wave
+from pathlib import Path
+
+import httpx
+import numpy as np
+
+from . import db, llm, music_gen, telegram, voice
+from .config import DATA_DIR, env
+
+CHANNEL = "shopping"
+SHORTS_DIR = DATA_DIR / "images"  # maintenance.cleanup 이 오래된 폴더를 지운다(shopping-<번호>)
+W, H, FPS = 1080, 1920, 30
+SR = voice.SR
+NARRATOR = "내레이터"
+LEAD, GAP = 0.08, 0.18  # 장면 시작 후 말 시작까지, 말 끝난 뒤 다음 장면까지(초)
+FONT = "Noto Sans CJK KR"
+
+
+def work_dir(post_id: int) -> Path:
+    d = SHORTS_DIR / f"{CHANNEL}-{post_id}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# ---------- 영상 받기 ----------
+
+def video_in(msg: dict) -> dict | None:
+    """텔레그램 메시지에 담긴 영상 정보(file_id, file_size). 영상이 아니면 None."""
+    if msg.get("video"):
+        return msg["video"]
+    doc = msg.get("document") or {}
+    if str(doc.get("mime_type", "")).startswith("video/"):
+        return doc
+    return None
+
+
+def too_big(info: dict) -> bool:
+    return int(info.get("file_size") or 0) > float(env("SHORTS_MAX_MB", "20")) * 1024 * 1024
+
+
+def accept(info: dict, text: str) -> int:
+    """영상 + 물품명 접수. 새 번호를 돌려준다(영상 내려받기·대본은 prepare 에서)."""
+    product, _, notes = text.strip().partition("\n")
+    source = {"product": product.strip(), "notes": notes.strip(), "file_id": info["file_id"],
+              "file_size": info.get("file_size")}
+    key = f"{info.get('file_unique_id') or info['file_id']}:{product.strip()}:{random.randrange(1 << 30)}"
+    return db.insert_post(CHANNEL, key, source)  # type: ignore[return-value]
+
+
+def download(file_id: str, out: Path) -> Path:
+    f = telegram.call("getFile", file_id=file_id)
+    url = f"https://api.telegram.org/file/bot{telegram._token()}/{f['file_path']}"
+    with httpx.stream("GET", url, timeout=300) as r:
+        r.raise_for_status()
+        with open(out, "wb") as fh:
+            for chunk in r.iter_bytes():
+                fh.write(chunk)
+    return out
+
+
+def source_video(post_id: int) -> Path:
+    path = work_dir(post_id) / "source.mp4"
+    if not path.exists() or path.stat().st_size == 0:
+        src = json.loads(db.get(post_id)["source"])
+        download(src["file_id"], path)
+    return path
+
+
+# ---------- 영상 살펴보기 ----------
+
+def probe(video: Path) -> dict:
+    out = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(video)],
+                         check=True, capture_output=True, text=True).stdout
+    data = json.loads(out)
+    v = next((s for s in data["streams"] if s.get("codec_type") == "video"), None)
+    if not v:
+        raise RuntimeError("영상 화면을 찾지 못했어요(소리만 있는 파일인가요?)")
+    w, h = int(v["width"]), int(v["height"])
+    rot = int((v.get("tags") or {}).get("rotate", 0) or 0)
+    for sd in v.get("side_data_list") or []:
+        rot = int(sd.get("rotation", rot) or rot)
+    if abs(rot) in (90, 270):
+        w, h = h, w
+    dur = float(data["format"].get("duration") or v.get("duration") or 0)
+    if dur <= 0.3:
+        raise RuntimeError("영상 길이를 알 수 없어요")
+    return {"duration": dur, "width": w, "height": h,
+            "audio": any(s.get("codec_type") == "audio" for s in data["streams"])}
+
+
+def frames(video: Path, duration: float, out_dir: Path, n: int = 12) -> list[tuple[float, Path]]:
+    """영상 전체에서 고르게 n장(시각, 사진). AI가 장면을 보고 대본·구간을 정하는 데 쓴다."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    n = max(4, min(n, int(duration * 2)))
+    shots = []
+    for i in range(n):
+        t = round(duration * (i + 0.5) / n, 1)
+        p = out_dir / f"f{i:02d}.jpg"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t}", "-i", str(video), "-frames:v", "1",
+                        "-vf", "scale=512:512:force_original_aspect_ratio=decrease", "-q:v", "4", str(p)], check=True)
+        if p.exists():
+            shots.append((t, p))
+    if not shots:
+        raise RuntimeError("영상에서 장면을 뽑지 못했어요")
+    return shots
+
+
+# ---------- 대본 ----------
+
+SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘 나오는 '쇼핑쇼츠' 작가다.
+광고처럼 들리면 실패다. 친구가 "야 이거 봐봐" 하고 보여주는 느낌, 재미·공감·호기심으로 끝까지 보게 만든다.
+
+[구성: 전체 말 20~35초, 6~10줄]
+1. 후킹(첫 줄, 2초 안): 스크롤을 멈추게 하는 한마디. 공감 질문·반전·의외의 상황·짧은 감탄. (예: "이거 쓰고 남편이 청소 담당 됐어요", "아직도 이렇게 해요?")
+   '대박', '꿀템', '필수템', '역대급' 같은 닳은 말로 시작하지 않는다.
+2. 불편 상황(짧은 콩트): 이 물건이 없을 때 겪는 짜증나는 순간을 등장인물 대사로 위트있게. 누구나 "아 나도" 할 장면.
+3. 해결: 영상 속 물건이 그 불편을 어떻게 없애는지. 영상에 실제로 보이는 동작·기능만 말한다.
+4. 마무리: 피식 웃게 하는 한마디 + 가벼운 참여 유도(예: "이거 필요한 사람 태그", "써본 사람 후기 좀"). "지금 구매하세요" 같은 판매 멘트 금지.
+
+[대사 규칙]
+- speaker 는 "내레이터" 또는 상황 속 인물(엄마, 아빠, 아이, 할머니, 남편, 아내, 자취생, 직장인 등 한국어 호칭).
+- 내레이터가 중심이고 인물 대사는 1~3줄. 인물은 장면에 맞게 남자·여자·아이·노인을 고른다.
+- 한 줄은 한 번에 말할 길이(대략 8~30자). 입으로 말하는 구어체, 짧게 끊어 리듬감 있게.
+- 숫자·영어는 읽는 대로 한글로 쓴다(예: "3초" → "삼 초", "USB" → "유에스비"). 괄호·이모지·특수기호 넣지 않는다.
+- 영상에 안 보이는 성능·가격·수치·효과는 지어내지 않는다. 의학적·과장 효능 금지.
+- emphasis: 그 줄에서 자막에 노란색으로 강조할 핵심 단어 하나(그 줄 text 안에 그대로 있는 말, 없으면 빈 문자열).
+- clip_start: 그 줄이 나오는 동안 보여줄 원본 영상의 시작 시각(초). 주어진 장면 사진의 시각을 보고 말과 맞는 장면을 고른다.
+  불편 상황 줄에서 영상에 그런 장면이 없으면 물건이 잘 보이는 장면을 쓴다. 후킹 줄은 가장 눈길 끄는 장면.
+
+[그 밖]
+- top_title: 영상 내내 위쪽에 떠 있는 제목. 궁금증을 남기는 짧은 문구(최대 2줄, 줄바꿈은 \\n, 한 줄 12자 이하).
+- cast: 대본에 나오는 모든 speaker 의 성별(male/female)·나이대(child/teen/young/middle/elder)·말투. 내레이터 포함.
+- shorts_title: 쇼츠 제목(40자 이하, 궁금증). caption: 업로드 설명 2~3문장(광고 느낌 없이). hashtags: 5~8개(#포함).
+"""
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "top_title": {"type": "string"},
+        "cast": {"type": "array", "items": {"type": "object", "properties": {
+            "speaker": {"type": "string"},
+            "gender": {"type": "string", "enum": ["male", "female"]},
+            "age": {"type": "string", "enum": ["child", "teen", "young", "middle", "elder"]},
+            "tone": {"type": "string"}},
+            "required": ["speaker", "gender", "age", "tone"], "additionalProperties": False}},
+        "lines": {"type": "array", "items": {"type": "object", "properties": {
+            "speaker": {"type": "string"},
+            "text": {"type": "string"},
+            "emphasis": {"type": "string"},
+            "clip_start": {"type": "number"}},
+            "required": ["speaker", "text", "emphasis", "clip_start"], "additionalProperties": False}},
+        "shorts_title": {"type": "string"},
+        "caption": {"type": "string"},
+        "hashtags": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["top_title", "cast", "lines", "shorts_title", "caption", "hashtags"],
+    "additionalProperties": False,
+}
+
+
+def write_script(product: str, notes: str, shots: list[tuple[float, Path]], duration: float,
+                 feedback: str | None = None, previous: dict | None = None, avoid: dict | None = None) -> dict:
+    images = [(f"[장면 {t:.1f}초]", p.read_bytes()) for t, p in shots]
+    prompt = (f"물품명: {product}\n" + (f"강조하고 싶은 점·메모: {notes}\n" if notes else "")
+              + f"원본 영상 길이: {duration:.1f}초. 위 사진들은 영상의 해당 시각 장면이다. clip_start 는 0~{max(0.0, duration - 0.5):.1f} 사이.\n")
+    if previous and feedback:
+        prompt += ("\n[지난 대본]\n" + script_text(previous)
+                   + f"\n\n[고칠 점] {feedback}\n고칠 점을 반영해 대본 전체를 다시 써라. 지적 안 한 좋은 부분은 살린다.")
+    elif avoid:
+        prompt += ("\n[이미 보여준 대본: 이것과 다른 후킹·다른 상황으로 새로 써라]\n" + script_text(avoid))
+    else:
+        prompt += "\n이 물품을 소개하는 쇼핑쇼츠 대본을 써라."
+    script = llm.ask_json(prompt, SCHEMA, system=SYSTEM, effort="medium", max_tokens=6000, images=images)
+    return normalize(script, duration)
+
+
+def normalize(script: dict, duration: float) -> dict:
+    lines = []
+    for ln in script["lines"]:
+        text = re.sub(r"\([^)]*\)|\[[^\]]*\]|（[^）]*）", " ", ln["text"])  # (웃음) 같은 지문은 읽지 않는다
+        text = re.sub(r"\s+", " ", re.sub(r"[(){}\[\]*\"“”]", "", text)).strip()
+        if not text:
+            continue
+        speaker = (ln["speaker"] or NARRATOR).strip()
+        if speaker in ("나레이터", "내레이션", "나레이션", "narrator"):
+            speaker = NARRATOR
+        emph = ln.get("emphasis", "").strip()
+        lines.append({"speaker": speaker, "text": text, "emphasis": emph if emph and emph in text else "",
+                      "clip_start": max(0.0, min(float(ln.get("clip_start") or 0), max(0.0, duration - 0.5)))})
+    if not lines:
+        raise RuntimeError("대본이 비어 있어요")
+    cast = {c["speaker"]: c for c in script.get("cast", [])}
+    for c in list(cast.values()):
+        if c["speaker"] in ("나레이터", "내레이션", "나레이션", "narrator"):
+            cast[NARRATOR] = {**c, "speaker": NARRATOR}
+    for sp in {ln["speaker"] for ln in lines}:
+        cast.setdefault(sp, {"speaker": sp, "gender": "female", "age": "young", "tone": "밝고 자연스럽게"})
+    tags = [t if t.startswith("#") else f"#{t}" for t in script.get("hashtags", []) if t.strip()]
+    return {**script, "lines": lines, "cast": [cast[s] for s in dict.fromkeys(ln["speaker"] for ln in lines)],
+            "hashtags": [t.replace(" ", "") for t in tags][:10], "duration": duration}
+
+
+AGE_KO = {"child": "아이", "teen": "10대", "young": "20~30대", "middle": "40~50대", "elder": "노인"}
+GENDER_KO = {"male": "남", "female": "여"}
+
+
+def script_text(script: dict) -> str:
+    out = [f"📌 위쪽 제목: {script['top_title'].replace(chr(10), ' / ')}", ""]
+    for ln in script["lines"]:
+        out.append(f"[{ln['speaker']}] {ln['text']}  ({ln['clip_start']:.0f}초 장면)")
+    cast = ", ".join(f"{c['speaker']}({GENDER_KO.get(c['gender'], '')}·{AGE_KO.get(c['age'], '')})" for c in script["cast"])
+    out += ["", f"🎙 목소리: {cast}"]
+    return "\n".join(out)
+
+
+def caption_text(script: dict) -> str:
+    return f"{script['caption']}\n\n{' '.join(script['hashtags'])}".strip()
+
+
+# ---------- 목소리(타입캐스트) ----------
+
+def cast_voices(script: dict) -> dict[str, tuple[str, str]]:
+    """speaker → (voice_id, 이름). 내레이터는 처음 고른 목소리를 계속 쓴다(SHORTS_NARRATOR 또는 /narrator 로 바꿈)."""
+    voices = voice.tc_voices()
+    if not voices:
+        raise RuntimeError("타입캐스트 목소리 목록이 비어 있어요")
+    by_id = {v["voice_id"]: v for v in voices}
+    by_name = {voice._tc_name(v): v["voice_id"] for v in voices}
+    fixed: dict[str, tuple[str, str]] = {}
+    pinned = env("SHORTS_NARRATOR") or db.kv_get("shorts_narrator") or ""
+    vid = pinned if pinned in by_id else by_name.get(pinned, "")
+    if vid:
+        fixed[NARRATOR] = (vid, voice._tc_name(by_id[vid]))
+    need = [c for c in script["cast"] if c["speaker"] not in fixed]
+    if need:
+        catalog = "\n".join(
+            f"{v['voice_id']} | {voice._tc_name(v)} | {v.get('gender', '')} | {v.get('age', '')} | {','.join(v.get('use_cases') or [])}"
+            for v in voices)[:60000]
+        schema = {"type": "object", "properties": {"cast": {"type": "array", "items": {
+            "type": "object", "properties": {"speaker": {"type": "string"}, "voice_id": {"type": "string"}},
+            "required": ["speaker", "voice_id"], "additionalProperties": False}}},
+            "required": ["cast"], "additionalProperties": False}
+        who = "\n".join(f"- {c['speaker']}: {GENDER_KO.get(c['gender'])}, {AGE_KO.get(c['age'])}, 말투 {c['tone']}" for c in need)
+        lines = "\n".join(f"[{ln['speaker']}] {ln['text']}" for ln in script["lines"])
+        avoid = [by_id[v] for v in (db.kv_get("shorts_narrator_avoid") or "").split(",") if v in by_id]
+        prompt = ("한국어 쇼핑 쇼츠에 쓸 타입캐스트 목소리를 사람마다 하나씩 골라라.\n"
+                  "- 내레이터: 쇼핑쇼츠·유튜브 진행에 어울리는 밝고 또렷하고 리듬감 있는 목소리. 너무 홈쇼핑·뉴스 같거나 느린 낭독체는 피한다.\n"
+                  "- 상황 속 인물: 성별·나이가 맞고 실제 사람처럼 자연스러운 대화체 목소리. 아이는 child, 노인은 elder 나이를 우선.\n"
+                  "- 한국어 이름의 목소리를 우선하고, 사람마다 서로 다른 목소리. voice_id 는 목록에 있는 것만.\n"
+                  + (f"- 내레이터로 이 목소리들은 쓰지 마라(사용자가 바꿔 달라고 함): {', '.join(voice._tc_name(v) for v in avoid)}\n"
+                     if avoid and NARRATOR not in fixed else "")
+                  + (f"- 내레이터는 이미 {fixed[NARRATOR][1]} 로 정해져 있다. 다른 사람은 이 목소리와 겹치지 않게.\n" if NARRATOR in fixed else "")
+                  + f"\n[고를 사람]\n{who}\n\n[대본]\n{lines}\n\n[목소리 목록: voice_id | 이름 | 성별 | 나이 | 용도]\n{catalog}")
+        got = llm.ask_json(prompt, schema, max_tokens=2000)["cast"]
+        for c in got:
+            if c["voice_id"] in by_id and c["speaker"] not in fixed:
+                fixed[c["speaker"]] = (c["voice_id"], voice._tc_name(by_id[c["voice_id"]]))
+    missing = [c["speaker"] for c in script["cast"] if c["speaker"] not in fixed]
+    if missing:
+        raise RuntimeError(f"목소리를 못 정한 사람: {', '.join(missing)}")
+    if NARRATOR in fixed and not pinned:
+        db.kv_set("shorts_narrator", fixed[NARRATOR][0])  # 채널 목소리로 고정
+    return fixed
+
+
+def tts(text: str, voice_id: str, prev: str, nxt: str) -> np.ndarray:
+    return voice.tc_tts(text, voice_id, prev, nxt, tempo=float(env("SHORTS_TEMPO", "1.12")))
+
+
+def _trim_silence(x: np.ndarray, thresh: float = 0.01) -> np.ndarray:
+    idx = np.where(np.abs(x) > thresh)[0]
+    if not len(idx):
+        return x
+    a, b = max(0, idx[0] - int(SR * 0.03)), min(len(x), idx[-1] + int(SR * 0.08))
+    return x[a:b]
+
+
+def voice_clips(script: dict) -> tuple[list[np.ndarray], str]:
+    table = cast_voices(script)
+    texts = [ln["text"] for ln in script["lines"]]
+    clips = []
+    for i, ln in enumerate(script["lines"]):
+        prev, nxt = " ".join(texts[max(0, i - 2):i]), " ".join(texts[i + 1:i + 3])
+        clips.append(_trim_silence(tts(ln["text"], table[ln["speaker"]][0], prev, nxt)))
+    script["voice_cast"] = {sp: name for sp, (_, name) in table.items()}
+    note = ", ".join(f"{sp}: {name}" for sp, (_, name) in table.items())
+    return clips, note
+
+
+# ---------- 자막(ASS) ----------
+
+def _ass_time(t: float) -> str:
+    t = max(0.0, t)
+    return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
+
+
+def _esc(s: str) -> str:
+    return s.replace("\\", "").replace("{", "(").replace("}", ")")
+
+
+def chunks(text: str, limit: int = 15) -> list[str]:
+    """자막을 화면에 한 번에 보일 만큼(최대 2줄)씩 자른다. 끊는 곳은 문장부호 → 띄어쓰기."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?,~…])\s+", text) if p.strip()]
+    out = []
+    for p in parts:
+        words, cur = p.split(" "), ""
+        for w in words:
+            if cur and len(cur) + 1 + len(w) > limit * 2:
+                out.append(cur)
+                cur = w
+            else:
+                cur = f"{cur} {w}".strip()
+        if cur:
+            out.append(cur)
+    return out
+
+
+def _wrap(s: str, limit: int = 15) -> str:
+    if len(s) <= limit:
+        return s
+    words, best = s.split(" "), None
+    for i in range(1, len(words)):  # 두 줄 길이가 가장 비슷한 곳에서 줄바꿈
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        if best is None or abs(len(a) - len(b)) < abs(len(best[0]) - len(best[1])):
+            best = (a, b)
+    return f"{best[0]}\\N{best[1]}" if best else s
+
+
+def build_ass(script: dict, timings: list[tuple[float, float]], total: float, out: Path) -> Path:
+    """자막: 아래쪽 큰 글씨(강조 단어 노란색, 인물 대사는 하늘색 테두리) + 위쪽 고정 제목(노란 상자)."""
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {W}
+PlayResY: {H}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,{FONT},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,60,60,470,1
+Style: Talk,{FONT},84,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,60,60,470,1
+Style: Who,{FONT},46,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H00000000,-1,0,0,0,100,100,0,0,3,10,0,2,60,60,660,1
+Style: Top,{FONT},80,&H00111111,&H00111111,&H0000E1FF,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,70,70,230,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    ev = []
+    top = _esc(script.get("top_title", "")).replace("\n", "\\N").replace("\\n", "\\N")
+    if top:
+        ev.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(total)},Top,,0,0,0,,{top}")
+    for ln, (start, end) in zip(script["lines"], timings):
+        talk = ln["speaker"] != NARRATOR
+        style = "Talk" if talk else "Sub"
+        if talk:
+            ev.append(f"Dialogue: 2,{_ass_time(start)},{_ass_time(end)},Who,,0,0,0,,{_esc(ln['speaker'])}")
+        parts = chunks(ln["text"])
+        weights = [max(1, len(p.replace(" ", ""))) for p in parts]
+        t = start
+        for p, w in zip(parts, weights):
+            d = (end - start) * w / sum(weights)
+            txt = _wrap(_esc(p))
+            if ln["emphasis"] and ln["emphasis"] in txt:
+                txt = txt.replace(ln["emphasis"], "{\\c&H00F0FF&}" + _esc(ln["emphasis"]) + "{\\c&HFFFFFF&}", 1)
+            # 살짝 튀어나오는 효과
+            ev.append(f"Dialogue: 3,{_ass_time(t)},{_ass_time(t + d)},{style},,0,0,0,,"
+                      "{\\fscx88\\fscy88\\t(0,90,\\fscx100\\fscy100)}" + txt)
+            t += d
+    out.write_text(head + "\n".join(ev) + "\n", encoding="utf-8")
+    return out
+
+
+# ---------- 영상 합치기 ----------
+
+def _layout(info: dict) -> str:
+    """원본을 1080×1920 세로 화면에 맞춘다. 세로 영상은 꽉 채우고, 가로·정사각 영상은 흐린 배경 위에 크게."""
+    if info["width"] / info["height"] <= 0.62:
+        return f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
+    return (f"split[a][b];[a]scale={W // 4}:{H // 4}:force_original_aspect_ratio=increase,crop={W // 4}:{H // 4},"
+            f"boxblur=12:2,scale={W}:{H},eq=brightness=-0.08[bg];"
+            f"[b]scale={W}:{int(H * 0.62)}:force_original_aspect_ratio=decrease[fg];"
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2-60,setsar=1")
+
+
+def plan_timeline(script: dict, clips: list[np.ndarray]) -> tuple[list[float], list[tuple[float, float]], float]:
+    """장면 길이, 자막 (시작, 끝), 전체 길이."""
+    durs = [LEAD + len(c) / SR + GAP for c in clips]
+    timings, t = [], 0.0
+    for d, c in zip(durs, clips):
+        timings.append((t + LEAD, t + LEAD + len(c) / SR + 0.05))
+        t += d
+    return durs, timings, t
+
+
+def voice_track(clips: list[np.ndarray], durs: list[float], total: float, out: Path) -> Path:
+    track = np.zeros(int(SR * (total + 0.5)), dtype=np.float32)
+    t = 0.0
+    for d, c in zip(durs, clips):
+        i = int(SR * (t + LEAD))
+        track[i:i + len(c)] += c[: max(0, len(track) - i)]
+        t += d
+    peak = float(np.abs(track).max()) or 1.0
+    track = track / peak * 0.95
+    with wave.open(str(out), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((track * 32767).astype(np.int16).tobytes())
+    return out
+
+
+def _segment(src: Path, info: dict, start: float, dur: float, out: Path) -> Path:
+    """원본 영상의 start 부터 dur 초를 세로 화면으로. 영상 끝을 넘으면 처음부터 이어서(반복) 쓴다."""
+    D = info["duration"]
+    if dur < D:
+        start = min(start, max(0.0, D - dur - 0.05))
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1", "-ss", f"{start:.2f}", "-i", str(src)]
+    if not info["audio"]:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    cmd += ["-t", f"{dur:.3f}", "-filter_complex", f"[0:v]{_layout(info)},fps={FPS},format=yuv420p[v]",
+            "-map", "[v]", "-map", "0:a:0" if info["audio"] else "1:a:0",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(out)]
+    subprocess.run(cmd, check=True)
+    return out
+
+
+def render(post_id: int, script: dict, clips: list[np.ndarray], src: Path) -> Path:
+    d = work_dir(post_id)
+    info = probe(src)
+    durs, timings, total = plan_timeline(script, clips)
+    seg_dir = d / "segments"
+    shutil.rmtree(seg_dir, ignore_errors=True)
+    seg_dir.mkdir()
+    segs = [_segment(src, info, ln["clip_start"], dur, seg_dir / f"s{i:02d}.mp4")
+            for i, (ln, dur) in enumerate(zip(script["lines"], durs))]
+    (seg_dir / "list.txt").write_text("".join(f"file '{p.name}'\n" for p in segs))
+    joined = seg_dir / "joined.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(seg_dir / "list.txt"),
+                    "-c", "copy", str(joined)], check=True)
+    vwav = voice_track(clips, durs, total, d / "voice.wav")
+    ass = build_ass(script, timings, total, d / "subs.ass")
+    music_vol = float(env("SHORTS_MUSIC_VOLUME", "0.10"))
+    orig_vol = float(env("SHORTS_ORIG_VOLUME", "0.15"))
+    music = music_gen.generate("upbeat", d / "music.wav", seconds=total + 2, seed=random.randrange(1 << 30)) if music_vol > 0 else None
+    out = d / f"shorts-{post_id}.mp4"
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(joined), "-i", str(vwav)]
+    if music:
+        cmd += ["-i", str(music)]
+    ass_path = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    parts = [f"[0:v]subtitles='{ass_path}'[v]",
+             f"[0:a]volume={orig_vol}[o]",
+             "[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.6[vo]"]
+    mix = "[vo][o]"
+    if music:
+        parts.append(f"[2:a]aresample=48000,volume={music_vol},afade=t=out:st={max(0, total - 1.2):.2f}:d=1.2[m]")
+        mix += "[m]"
+    n = 3 if music else 2
+    parts.append(f"{mix}amix=inputs={n}:duration=first:normalize=0,alimiter=limit=0.95[a]")
+    cmd += ["-filter_complex", ";".join(parts), "-map", "[v]", "-map", "[a]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", str(FPS),
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", "-t", f"{total:.2f}", str(out)]
+    subprocess.run(cmd, check=True)
+    shutil.rmtree(seg_dir, ignore_errors=True)
+    return out
+
+
+# ---------- 텔레그램 흐름 ----------
+
+def _buttons(*rows):
+    return telegram._buttons(*rows)
+
+
+def send_script(post_id: int, script: dict, product: str) -> None:
+    telegram.send_text(f"📝 #{post_id} [{product}] 쇼츠 대본이에요. 괜찮으면 ✅ 를 눌러 주세요(그때 목소리·영상을 만들어요).")
+    telegram.send_text(script_text(script))
+    telegram.send_text(f"#{post_id} 대본 어때요?\n고칠 곳은 ✏️ 를 누르고 답장으로 보내 주세요. (예: '후킹 더 세게', '할머니 대신 남편으로')",
+                       reply_markup=_buttons([("✅ 영상 만들기", f"smake:{post_id}")],
+                                             [("✏️ 고치기", f"sfix:{post_id}"), ("🔄 다른 버전", f"sredo:{post_id}")],
+                                             [("🗑 버리기", f"discard:{post_id}")]))
+
+
+def prepare(post_id: int, feedback: str | None = None, other: bool = False) -> None:
+    """영상 내려받기 → 장면 사진 → 대본 → 텔레그램으로 대본 확인 요청."""
+    row = db.get(post_id)
+    src_info = json.loads(row["source"])
+    try:
+        video = source_video(post_id)
+        info = probe(video)
+        shots = frames(video, info["duration"], work_dir(post_id) / "frames")
+        old = json.loads(row["script"]) if row["script"] else None
+        script = write_script(src_info["product"], src_info.get("notes", ""), shots, info["duration"],
+                              feedback=feedback, previous=old if feedback else None, avoid=old if other else None)
+    except Exception as e:
+        db.update(post_id, status="failed", error=str(e)[:500])
+        raise
+    db.update(post_id, script=script, status="script_review", error=None)
+    send_script(post_id, script, src_info["product"])
+
+
+def produce(post_id: int) -> None:
+    """확정된 대본으로 목소리 → 영상 → 완성본 전달."""
+    if not voice.available():
+        telegram.send_text("⚠️ 목소리를 만들려면 서버 .env 에 TYPECAST_API_KEY 가 있어야 해요. 넣은 뒤 다시 ✅ 를 눌러 주세요.")
+        db.update(post_id, status="script_review")
+        return
+    row = db.get(post_id)
+    script = json.loads(row["script"])
+    product = json.loads(row["source"])["product"]
+    db.update(post_id, status="rendering")
+    try:
+        src = source_video(post_id)
+        clips, cast_note = voice_clips(script)
+        out = render(post_id, script, clips, src)
+    except Exception as e:
+        db.update(post_id, status="script_review", error=str(e)[:500])
+        raise
+    db.update(post_id, script=script, video=str(out), status="delivered")
+    deliver(post_id, product, script, out, cast_note)
+
+
+def deliver(post_id: int, product: str, script: dict, video: Path, cast_note: str = "") -> None:
+    size = video.stat().st_size / 1024 / 1024
+    caption = f"🎬 #{post_id} [{product}] 쇼핑쇼츠 완성!" + (f"\n🎙 {cast_note}" if cast_note else "")
+    if size < 49:
+        telegram.send_video(video, caption, name=f"shorts-{post_id}.mp4")
+    else:
+        telegram.send_text(caption + f"\n⚠️ 영상이 {size:.0f}MB 라 텔레그램으로 못 보내요. 서버 {video} 에 있어요.")
+    telegram.send_text("📋 쇼츠 제목 (길게 눌러 복사)\n\n" + script["shorts_title"])
+    telegram.send_text("📋 설명·해시태그 (길게 눌러 복사)\n\n" + caption_text(script))
+    telegram.send_text(f"#{post_id} 고치고 싶으면 ✏️ 를 누르고 답장으로 알려 주세요(대본부터 다시 와요).",
+                       reply_markup=_buttons([("✏️ 고쳐서 다시", f"sfix:{post_id}"), ("🔄 다른 버전", f"sredo:{post_id}")],
+                                             [("🎙 내레이터 목소리 바꾸기", f"snarr:{post_id}")]))
+
+
+def reset_narrator() -> None:
+    """지금 내레이터 목소리를 빼고 다음 영상에서 새로 고른다."""
+    cur = db.kv_get("shorts_narrator") or ""
+    avoid = [v for v in (db.kv_get("shorts_narrator_avoid") or "").split(",") if v]
+    if cur and cur not in avoid:
+        avoid.append(cur)
+    db.kv_set("shorts_narrator_avoid", ",".join(avoid[-8:]))
+    db.kv_set("shorts_narrator", "")
+
+
+def new_narrator(post_id: int) -> None:
+    reset_narrator()
+    produce(post_id)

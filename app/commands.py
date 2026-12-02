@@ -1,5 +1,10 @@
 """텔레그램으로 받은 명령·버튼·글을 처리한다.
 
+★ 지금 주 기능: 쇼핑쇼츠(app/shorts.py). 영상 + 설명란에 물품명 → 대본 확인 → 완성 영상.
+  버튼 [✅ 영상 만들기 smake] [✏️ 고치기 sfix(답장)] [🔄 다른 버전 sredo] [🎙 내레이터 바꾸기 snarr]
+  설명 없이 영상만 오면 물품명을 물어보고, 다음에 오는 글을 물품명으로 쓴다.
+아래는 예전 육아썰툰 기능(명령은 남아 있지만 /help 에는 안 보임):
+
 - 명령은 COMMANDS 표에 있다(/collect, /tip, /status, /health ...). /help 로 목록을 볼 수 있다.
 - 버튼: 후보 [1번][2번][3번][다른 후보] → 대본 [✅ 그림 만들기][✏️ 고치기(답장)][🗑 버리기]
   완성본 [다시 쓰기] → 답장으로 받은 요청을 반영해 대본부터 다시, [버리기]. 그림체 [0번~3번](/style)
@@ -11,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import db, images as imagegen, ingest, instagram, maintenance, performance, posting, telegram, voice, youtube
+from . import db, images as imagegen, ingest, instagram, maintenance, performance, posting, shorts, telegram, voice, youtube
 from .common import CHANNELS, background
 from .config import DATA_DIR
 from .pipeline import (ai_animation, animation_for, more_candidates, offer_candidates, pick_candidate, prepare, produce, revise,
@@ -67,6 +72,8 @@ def _handle_button(cb: dict) -> None:
     if not row:
         telegram.answer_callback(cb["id"], "없는 글이에요")
         return
+    if action in ("smake", "sfix", "sredo", "snarr"):
+        return _shorts_button(cb, action, post_id, row)
     if action == "rewrite":
         telegram.answer_callback(cb["id"], "수정 요청을 답장으로 보내주세요")
         ask = telegram.send_text(
@@ -113,6 +120,58 @@ def _handle_button(cb: dict) -> None:
         posting.youtube_button(post_id, upload=(action == "yt"))
 
 
+def _shorts_button(cb: dict, action: str, post_id: int, row) -> None:
+    msg_id = cb["message"]["message_id"]
+    if action == "smake":
+        if row["status"] != "script_review":
+            telegram.answer_callback(cb["id"], "이미 만들었거나 만드는 중이에요")
+            return
+        if not background("쇼츠 만들기", lambda: shorts.produce(post_id)):
+            return _busy(cb)
+        telegram.answer_callback(cb["id"], "영상을 만들기 시작해요")
+        telegram.clear_buttons(msg_id, "🎬 목소리·영상 만드는 중(2~5분)")
+    elif action == "sfix":
+        telegram.answer_callback(cb["id"], "고칠 내용을 답장으로 보내주세요")
+        ask = telegram.send_text(
+            f"#{post_id} 어디를 어떻게 고칠까요? 이 메시지에 답장으로 보내주세요.\n"
+            "(예: '후킹을 더 웃기게', '아이 대사 하나 더', '마지막 멘트 바꿔줘')",
+            reply_markup={"force_reply": True})
+        db.kv_set(f"sfix_msg:{ask['message_id']}", str(post_id))
+        telegram.clear_buttons(msg_id, "✏️ 고치는 중")
+    elif action == "sredo":
+        if not background("쇼츠 대본", lambda: shorts.prepare(post_id, other=True)):
+            return _busy(cb)
+        telegram.answer_callback(cb["id"], "다른 버전으로 다시 써요")
+        telegram.clear_buttons(msg_id, "🔄 다른 버전 쓰는 중(1~2분)")
+    elif action == "snarr":
+        if not row["script"]:
+            telegram.answer_callback(cb["id"], "대본이 없는 글이에요")
+            return
+        if not background("쇼츠 만들기", lambda: shorts.new_narrator(post_id)):
+            return _busy(cb)
+        telegram.answer_callback(cb["id"], "다른 내레이터 목소리로 다시 만들어요")
+        telegram.clear_buttons(msg_id, "🎙 새 목소리로 다시 만드는 중(2~5분)")
+
+
+def _accept_video(info: dict, text: str) -> None:
+    if shorts.too_big(info):
+        telegram.send_text(f"영상이 너무 커요({int(info.get('file_size', 0)) / 1024 / 1024:.0f}MB). 텔레그램 봇은 20MB까지만 받을 수 있어요.\n"
+                           "휴대폰 사진 앱에서 영상을 짧게 자르거나, 화질을 낮춰(예: 720p) 다시 보내 주세요.")
+        return
+    if not text.strip():
+        db.kv_set("shorts_pending", json.dumps(info))
+        telegram.send_text("영상 받았어요! 어떤 물품인지 이름을 보내 주세요. (예: 무선 미니 청소기)\n"
+                           "둘째 줄부터 강조하고 싶은 점을 적어도 돼요.")
+        return
+    db.kv_set("shorts_pending", "")
+    post_id = shorts.accept(info, text)
+    product = text.strip().partition("\n")[0]
+    if background("쇼츠 대본", lambda: shorts.prepare(post_id)):
+        telegram.send_text(f"#{post_id} [{product}] 접수했어요. 영상을 보고 대본 쓰는 중… (1~2분, 대본이 먼저 와요)")
+    else:
+        telegram.send_text(f"#{post_id} 접수했어요. 지금 다른 작업 중이라 끝나면 '/make {post_id}' 로 시작해 주세요.")
+
+
 # ---------- 명령 ----------
 
 def _arg(text: str) -> str:
@@ -127,33 +186,38 @@ def _post_id_arg(text: str) -> int | None:
 
 def cmd_help(text: str) -> None:
     lines = [
-        "📌 쓰는 법",
-        "/collect 실제 육아 경험담을 찾아보고 이야기 후보 3개 받기 → 번호 고르기",
-        "/tip 주제 그 주제로 후보 3개 받기 (예: /tip 첫 등원날 아빠의 눈물)",
-        "이야기 재료를 길게 써서 보내도 그걸로 만들어요 (첫 줄 = 제목)",
-        "→ 대본이 먼저 와요. 읽고 ✏️ 고치기 또는 ✅ 그림 만들기",
-        "/style 연필 스케치 같은 다른 그림체 샘플 받고 고르기",
-        "/anim 글번호 그 글 그림으로 움직이는 그림 영상 다시 받기",
-        "/aianim 글번호 그림 3컷을 AI로 실제로 움직이게(시험, 유료)",
+        "🛍 쇼핑쇼츠 만드는 법",
+        "1. 영상을 보내면서 설명란(캡션)에 물품명을 적어 주세요. (예: 무선 미니 청소기)",
+        "   둘째 줄부터 강조하고 싶은 점을 적어도 돼요. 영상은 20MB까지.",
+        "2. 대본이 먼저 와요 → ✅ 영상 만들기 / ✏️ 고치기 / 🔄 다른 버전",
+        "3. 완성 영상 + 복사용 제목·설명·해시태그가 와요.",
+        "",
+        "/make 번호 그 번호 대본 다시 받기",
+        "/narrator 내레이터 목소리를 다음 영상부터 새로 고르기",
         "",
         "🔧 확인",
-        "/status 만든 글 현황",
+        "/status 서버 상태",
         "/health 서버 상태·저장공간",
         "/version 적용된 버전",
-        "/report 최근 7일 인스타 성과 (/report 30 처럼 기간 지정)",
-        "/igcheck 인스타 연결 점검",
-        "/whereami 봇이 돌고 있는 서버",
-        "",
-        "🎙 목소리(지금은 꺼져 있음)",
-        "/voice 글번호 그 글 릴스에 목소리 입힌 샘플 받기",
-        "/voicepin 글번호 마음에 든 목소리 배역 고정",
     ]
-    if not posting.delivery_only():
-        lines += ["", "🚀 자동 게시", "/auto on·off 자동 예약", "/pause · /resume 게시 전체 멈추기·다시 켜기",
-                  "/retry 글번호 다시 게시", "/youtube 유튜브 연결", "/ytauto on·off 유튜브 쇼츠 자동 게시"]
-    if len(CHANNELS) > 1:
-        lines += ["", f"채널 지정: 글 첫 줄에 #채널이름 (가능: {', '.join(CHANNELS)})"]
     telegram.send_text("\n".join(lines))
+
+
+def cmd_make(text: str) -> None:
+    pid = _post_id_arg(text)
+    row = db.get(pid) if pid else None
+    if not row or row["channel"] != shorts.CHANNEL:
+        telegram.send_text("쇼츠 번호를 같이 보내 주세요. (예: /make 12)")
+        return
+    if background("쇼츠 대본", lambda: shorts.prepare(pid)):
+        telegram.send_text(f"#{pid} 대본 쓰는 중… (1~2분)")
+    else:
+        telegram.send_text("다른 작업 중이에요. 끝나면 다시 보내 주세요.")
+
+
+def cmd_narrator(text: str) -> None:
+    shorts.reset_narrator()
+    telegram.send_text("🎙 다음 영상부터 내레이터 목소리를 새로 골라요. 마음에 들면 그 목소리가 계속 쓰여요.")
 
 
 def _collect_channels() -> list[str]:
@@ -352,7 +416,7 @@ def cmd_ytauto(text: str) -> None:
 
 
 COMMANDS = {
-    "/start": cmd_help, "/help": cmd_help,
+    "/start": cmd_help, "/help": cmd_help, "/make": cmd_make, "/narrator": cmd_narrator,
     "/collect": cmd_collect, "/tip": cmd_tip, "/style": cmd_style, "/anim": cmd_anim, "/aianim": cmd_aianim,
     "/status": cmd_status, "/health": cmd_health, "/version": cmd_version, "/report": cmd_report,
     "/igcheck": cmd_igcheck, "/whereami": cmd_whereami,
@@ -377,8 +441,16 @@ def _looks_like_secret(text: str) -> bool:
 
 
 def _handle_message(msg: dict) -> None:
+    if info := shorts.video_in(msg):  # 쇼핑쇼츠: 영상 + 설명란 물품명
+        return _accept_video(info, msg.get("caption") or "")
     text = (msg.get("text") or "").strip()
     reply_to = msg.get("reply_to_message", {}).get("message_id")
+    if reply_to and (pid := db.kv_get(f"sfix_msg:{reply_to}")):  # 쇼츠 [✏️ 고치기]에 단 답장
+        if background("쇼츠 대본", lambda: shorts.prepare(int(pid), feedback=text)):
+            telegram.send_text(f"#{pid} 대본 고치는 중… (1~2분, 고친 대본이 다시 와요)")
+        else:
+            telegram.send_text("다른 작업 중이에요. 끝나면 같은 메시지에 다시 답장해 주세요.")
+        return
     if reply_to and (pid := db.kv_get(f"fix_msg:{reply_to}")):  # 대본 [✏️ 고치기]에 단 답장
         if background("대본 고치기", lambda: revise(int(pid), text)):
             telegram.send_text(f"#{pid} 대본 고치는 중… (1~3분, 고친 대본이 다시 와요)")
@@ -406,10 +478,10 @@ def _handle_message(msg: dict) -> None:
             "이 대화에 키를 보내면 안 돼요. 방금 메시지는 길게 눌러 삭제하고, 노출된 키는 재발급하는 걸 권해요."
         )
         return
-    if len(text) < 80:
-        telegram.send_text("글이 너무 짧아요. 제목과 본문을 함께 보내주세요. (/help)")
-        return
-    _accept_story(text)
+    pending = db.kv_get("shorts_pending")
+    if pending and text:  # 영상만 먼저 왔으면 이 글이 물품명
+        return _accept_video(json.loads(pending), text)
+    telegram.send_text("쇼핑쇼츠를 만들려면 영상을 보내면서 설명란에 물품명을 적어 주세요. (/help)")
 
 
 def _accept_story(text: str) -> None:

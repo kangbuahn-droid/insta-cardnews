@@ -1,6 +1,7 @@
 """Claude 호출 공통 함수. 모든 AI 작업(대본 작성·검토, 주제 기획, 기사 선별, 목소리 배역)이 이걸 쓴다."""
 from __future__ import annotations
 
+import base64
 import json
 
 import anthropic
@@ -23,13 +24,22 @@ def client() -> anthropic.Anthropic:
 
 
 def ask_json(prompt: str, schema: dict, *, system: str | None = None, effort: str = "low",
-             max_tokens: int = 4000) -> dict:
-    """프롬프트를 보내고 schema 모양의 JSON 을 받아 dict 로 돌려준다."""
+             max_tokens: int = 4000, images: list[tuple[str, bytes]] | None = None) -> dict:
+    """프롬프트를 보내고 schema 모양의 JSON 을 받아 dict 로 돌려준다.
+    images: [(설명, jpeg 바이트)] 를 주면 사진을 설명과 함께 앞에 붙여 보낸다(영상 장면 보기 등)."""
     kwargs = {"system": system} if system else {}
+    content: str | list = prompt
+    if images:
+        content = []
+        for label, data in images:
+            content += [{"type": "text", "text": label},
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                     "data": base64.b64encode(data).decode()}}]
+        content.append({"type": "text", "text": prompt})
     response = client().beta.messages.create(
         model=MODEL,
         max_tokens=max_tokens,
-        messages=[{"role": "user", "content": prompt}],
+        messages=[{"role": "user", "content": content}],
         output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
         # 안전 분류기가 거절하면 서버가 다른 모델로 자동 재시도
         betas=["server-side-fallback-2026-07-01"],

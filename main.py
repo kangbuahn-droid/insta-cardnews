@@ -61,6 +61,8 @@ def preflight() -> list[str]:
                 # 인스타 문제는 봇을 멈추지 않는다(카드 만들기·텔레그램은 계속). 시작 후 텔레그램으로 알린다.
                 print(f"[warn] Instagram rejected IG_ACCESS_TOKEN / IG_USER_ID: {err[:100]}", flush=True)
                 WARNINGS.append(f"인스타 연결 문제: {err[:150]}\n성과 리포트는 안 되지만 카드 만들기와 명령은 계속 돼요.")
+    if not os.getenv("TYPECAST_API_KEY", "").strip():
+        WARNINGS.append("TYPECAST_API_KEY 가 비어 있어요. 쇼핑쇼츠 대본은 나오지만 목소리·영상은 못 만들어요.")
     oa = os.getenv("OPENAI_API_KEY", "").strip()
     if not oa and not os.getenv("GEMINI_API_KEY", "").strip():
         print("[warn] OPENAI_API_KEY is empty - cards will be made without AI pictures", flush=True)
