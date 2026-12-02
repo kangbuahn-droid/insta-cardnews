@@ -433,9 +433,12 @@ def ad_label() -> str:
     return (env("SHORTS_AD_LABEL", "광고") or "").strip()
 
 
+DEFAULT_HANDLE = "monbang_gu"  # 사용자 계정(2026-12-02). /handle 로 바꿀 수 있다
+
+
 def handle() -> str:
     """설명 맨 끝에 붙는 계정 아이디(/handle 로 정함)."""
-    h = (db.kv_get("shorts_handle") or env("SHORTS_HANDLE") or "").strip()
+    h = (db.kv_get("shorts_handle") or env("SHORTS_HANDLE") or DEFAULT_HANDLE).strip()
     return f"@{h.lstrip('@')}" if h else ""
 
 

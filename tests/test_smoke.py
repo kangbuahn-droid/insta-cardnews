@@ -368,6 +368,7 @@ def test_album_of_videos_is_edited_together(sent, monkeypatch, small_video):
 
 def test_handle_and_linkno(sent, monkeypatch):
     from app import shorts
+    assert shorts.handle() == "@monbang_gu"  # 기본 계정
     commands._handle_message({"text": "/handle @my_shop"})
     assert shorts.handle() == "@my_shop"
     pid = db.insert_post(shorts.CHANNEL, f"ln{time.time()}", {"product": "x"})
