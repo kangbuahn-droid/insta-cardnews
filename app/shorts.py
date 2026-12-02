@@ -866,7 +866,7 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]
     starts, timings, total = plan_timeline(script, clips)
     vwav = voice_track(clips, starts, total, d / "voice.wav")
     ass = build_ass(script, timings, total, d / "subs.ass")
-    orig_vol = float(env("SHORTS_ORIG_VOLUME", "0.15"))
+    orig_vol = 0.0 if script.get("mute") else float(env("SHORTS_ORIG_VOLUME", "0.15"))  # 🔇 버튼이면 원본 소리 끔
     cmd, parts, cat, n_in = ["ffmpeg", "-y", "-loglevel", "error"], [], "", 0
     for k, sg in enumerate(segs):
         info, length = infos[sg["video"]], sg["end"] - sg["start"]
@@ -915,7 +915,7 @@ def send_script(post_id: int, script: dict, product: str) -> None:
     telegram.send_text(f"📝 #{post_id} [{product}] 쇼츠 대본이에요. 괜찮으면 ✅ 를 눌러 주세요(그때 목소리·영상을 만들어요).")
     telegram.send_text(script_text(script))
     telegram.send_text(f"#{post_id} 대본 어때요?\n고칠 곳은 ✏️ 를 누르고 답장으로 보내 주세요. (예: '후킹 더 세게', '마지막 멘트 바꿔줘')",
-                       reply_markup=_buttons([("✅ 영상 만들기", f"smake:{post_id}")],
+                       reply_markup=_buttons([("✅ 영상 만들기", f"smake:{post_id}"), ("🔇 원본 소리 없이 만들기", f"smute:{post_id}")],
                                              [("✏️ 고치기", f"sfix:{post_id}"), ("🔄 다른 버전", f"sredo:{post_id}")],
                                              [("🗑 버리기", f"discard:{post_id}")]))
 
@@ -939,14 +939,16 @@ def prepare(post_id: int, feedback: str | None = None, other: bool = False) -> N
     send_script(post_id, script, src_info["product"])
 
 
-def produce(post_id: int) -> None:
-    """확정된 대본으로 목소리 → 영상 → 완성본 전달."""
+def produce(post_id: int, mute: bool | None = None) -> None:
+    """확정된 대본으로 목소리 → 영상 → 완성본 전달. mute: True 면 원본 소리를 빼고 내레이션만(None 이면 지난 설정 그대로)."""
     if not voice.available():
         telegram.send_text("⚠️ 목소리를 만들려면 서버 .env 에 TYPECAST_API_KEY 가 있어야 해요. 넣은 뒤 다시 ✅ 를 눌러 주세요.")
         db.update(post_id, status="script_review")
         return
     row = db.get(post_id)
     script = json.loads(row["script"])
+    if mute is not None:
+        script["mute"] = mute
     product = json.loads(row["source"])["product"]
     db.update(post_id, status="rendering")
     try:
@@ -972,7 +974,8 @@ def produce(post_id: int) -> None:
 
 def deliver(post_id: int, product: str, script: dict, video: Path, cast_note: str = "", cover: Path | None = None) -> None:
     size = video.stat().st_size / 1024 / 1024
-    caption = f"🎬 #{post_id} [{product}] 쇼핑쇼츠 완성!" + (f"\n🎙 {cast_note}" if cast_note else "")
+    caption = (f"🎬 #{post_id} [{product}] 쇼핑쇼츠 완성!" + (" (🔇 원본 소리 없음)" if script.get("mute") else "")
+               + (f"\n🎙 {cast_note}" if cast_note else ""))
     if size < 49:
         telegram.send_video(video, caption, name=f"shorts-{post_id}.mp4")
     else:
@@ -984,7 +987,9 @@ def deliver(post_id: int, product: str, script: dict, video: Path, cast_note: st
     send_captions(script, product)
     telegram.send_text(f"#{post_id} 고치고 싶으면 ✏️ 를 누르고 답장으로 알려 주세요(대본부터 다시 와요).",
                        reply_markup=_buttons([("✏️ 고쳐서 다시", f"sfix:{post_id}"), ("🔄 다른 버전", f"sredo:{post_id}")],
-                                             [("🎙 내레이터 목소리 바꾸기", f"snarr:{post_id}")]))
+                                             [("🎙 내레이터 목소리 바꾸기", f"snarr:{post_id}")],
+                                             [("🔊 원본 소리 넣어 다시", f"sunmute:{post_id}") if script.get("mute")
+                                              else ("🔇 원본 소리 빼고 다시", f"smute:{post_id}")]))
 
 
 def set_link_no(post_id: int, no: str) -> bool:
