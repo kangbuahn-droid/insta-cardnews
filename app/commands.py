@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import db, images as imagegen, ingest, instagram, maintenance, performance, posting, shorts, telegram, voice, xhs, youtube
+from . import db, images as imagegen, instagram, maintenance, performance, posting, shorts, telegram, voice, xhs, youtube
 from .common import CHANNELS, background
 from .config import DATA_DIR
 from .pipeline import (ai_animation, animation_for, more_candidates, offer_candidates, pick_candidate, prepare, produce, revise,
@@ -554,20 +554,3 @@ def _handle_message(msg: dict) -> None:
         return xhs.reply_in_background(text)
     telegram.send_text("쇼핑쇼츠를 만들려면 영상을 보내면서 설명란에 물품명을 적어 주세요. (/help)")
 
-
-def _accept_story(text: str) -> None:
-    """붙여넣은 글을 새 글로 접수하고 바로 만든다."""
-    channel = next((n for n, c in CHANNELS.items() if not c.sources and not c.topics), next(iter(CHANNELS)))
-    first, _, rest = text.partition("\n")
-    if first.startswith("#") and first[1:].strip() in CHANNELS:
-        channel, text = first[1:].strip(), rest
-    source = ingest.parse_text(text)
-    source["body"] = source["body"] or source["title"]
-    post_id = db.insert_post(channel, ingest.source_key(source), source)
-    if not post_id:
-        telegram.send_text("이미 받은 글이에요.")
-        return
-    if background("대본 쓰기", lambda: prepare(post_id)):
-        telegram.send_text(f"#{post_id} 접수했어요. 대본 쓰는 중… (대본이 먼저 와요)")
-    else:
-        telegram.send_text(f"#{post_id} 접수했어요. 지금 다른 작업 중이라 끝나면 이어서 만들게요.")

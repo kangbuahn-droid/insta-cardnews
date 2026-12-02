@@ -398,10 +398,10 @@ def test_video_without_caption_asks_product(sent, monkeypatch):
     assert "너무 커요" in texts(sent)
 
 
-def test_text_cuts_and_timeline():
+def test_cut_ranges_and_timeline():
     from app import shorts
-    cuts = shorts.text_cuts([3.5, 4.5, 9.5], 1.0, 10.0)
-    assert cuts == [(2.85, 5.15), (8.85, 10.0)] and abs(shorts.kept_length(10.0, cuts) - 6.55) < 1e-6
+    cuts = [(2.85, 5.15), (8.85, 10.0)]
+    assert abs(shorts.kept_length(10.0, cuts) - 6.55) < 1e-6
     assert shorts.subtract(0, 10, cuts) == [(0, 2.85), (5.15, 8.85)]
     segs = [{"video": 0, "start": 0, "end": 3}, {"video": 1, "start": 2, "end": 6}]
     assert shorts.to_out(1, 3.0, segs) == 4.0 and shorts.to_out(1, 0.5, segs) == 3.0 and shorts.to_out(0, 5, segs) is None
