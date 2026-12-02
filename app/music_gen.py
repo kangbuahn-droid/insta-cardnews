@@ -5,6 +5,8 @@ music/<분위기>/ 폴더에 곡이 없을 때 쓰인다. 같은 분위기라도
 - calm   : 로파이 (메이저7 코드, 부드러운 일렉피아노 + 느린 비트)
 - serious: 시네마틱 (마이너, 패드 + 낮은 펄스, 드럼 거의 없음)
 - tense  : 긴장감 (마이너, 8분음 베이스 펄스 + 하이햇)
+- bouncy : 통통 튀는 신나는 팝 (upbeat 악기에 더 빠른 템포, 쇼핑쇼츠용)
+쇼핑쇼츠는 intro_bars=0 으로 처음부터 드럼이 나오게 쓴다.
 """
 from __future__ import annotations
 
@@ -24,6 +26,9 @@ STYLES = {
     "upbeat": {"bpm": (108, 122), "keys": ["C", "D", "F", "G"], "progs": [
         [(0, MAJ), (7, MAJ), (9, MIN), (5, MAJ)], [(0, MAJ), (5, MAJ), (9, MIN), (7, MAJ)],
         [(5, MAJ), (7, MAJ), (4, MIN), (9, MIN)]]},
+    "bouncy": {"bpm": (124, 134), "keys": ["C", "D", "E", "G", "A"], "progs": [
+        [(0, MAJ), (9, MIN), (5, MAJ), (7, MAJ)], [(0, MAJ), (7, MAJ), (5, MAJ), (7, MAJ)],
+        [(5, MAJ), (0, MAJ), (7, MAJ), (9, MIN)]]},
     "calm": {"bpm": (76, 88), "keys": ["F", "D", "E", "A#"], "progs": [
         [(0, MAJ7), (9, MIN7), (5, MAJ7), (7, DOM7)], [(5, MAJ7), (4, MIN7), (2, MIN7), (0, MAJ7)],
         [(0, MAJ7), (2, MIN7), (4, MIN7), (5, MAJ7)]]},
@@ -206,8 +211,9 @@ def compose_emotional(seconds: float = 40, seed: int | None = None) -> np.ndarra
     return np.tanh(mix / peak * 1.05) / np.tanh(1.05) * 0.8
 
 
-def compose(mood: str, seconds: float = 40, seed: int | None = None) -> np.ndarray:
-    """스테레오 float 배열(n, 2)을 돌려준다."""
+def compose(mood: str, seconds: float = 40, seed: int | None = None, intro_bars: int = 2,
+            fade_in: float = 1.5) -> np.ndarray:
+    """스테레오 float 배열(n, 2)을 돌려준다. intro_bars: 드럼 없이 시작하는 마디 수."""
     if mood == "emotional":
         return compose_emotional(seconds, seed)
     rng = np.random.default_rng(seed)
@@ -227,7 +233,7 @@ def compose(mood: str, seconds: float = 40, seed: int | None = None) -> np.ndarr
         deg, chord = prog[b % len(prog)]
         notes = [root + deg + iv for iv in chord]
         span = int(bar * SR)
-        intro = b < 2  # 처음 두 마디는 드럼 없이 조용히 시작
+        intro = b < intro_bars  # 처음 몇 마디는 드럼 없이 조용히 시작
 
         # 패드 / 코드
         if mood in ("serious", "tense", "calm"):
@@ -277,7 +283,7 @@ def compose(mood: str, seconds: float = 40, seed: int | None = None) -> np.ndarr
         if intro and mood != "tense":
             continue
         k, s_, h = _kick(rng), _snare(rng), _hat(rng)
-        if mood == "upbeat":
+        if mood in ("upbeat", "bouncy"):
             for i in range(4):
                 _add(L, start + int(i * beat * SR), k, 0.45); _add(R, start + int(i * beat * SR), k, 0.45)
             for i in (1, 3):
@@ -305,16 +311,17 @@ def compose(mood: str, seconds: float = 40, seed: int | None = None) -> np.ndarr
     mix = np.stack([L, R], axis=1)
     mix[:, 0] = _reverb(mix[:, 0], rng)
     mix[:, 1] = _reverb(mix[:, 1], rng)
-    fade = int(1.5 * SR)
-    mix[:fade] *= np.linspace(0, 1, fade)[:, None]
+    fade, fin = int(1.5 * SR), int(fade_in * SR)
+    if fin:
+        mix[:fin] *= np.linspace(0, 1, fin)[:, None]
     mix[-fade:] *= np.linspace(1, 0, fade)[:, None]
     peak = np.max(np.abs(mix)) + 1e-9
     mix = np.tanh(mix / peak * 1.2) / np.tanh(1.2) * 0.85  # 부드러운 리미터
     return mix
 
 
-def generate(mood: str, out: Path, seconds: float = 40, seed: int | None = None) -> Path:
-    data = compose(mood, seconds, seed)
+def generate(mood: str, out: Path, seconds: float = 40, seed: int | None = None, **kw) -> Path:
+    data = compose(mood, seconds, seed, **kw)
     pcm = (np.clip(data, -1, 1) * 32767).astype("<i2")
     out.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(out), "wb") as w:

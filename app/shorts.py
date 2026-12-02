@@ -13,11 +13,11 @@
 - 완성 길이 = 영상 길이(끝 장면 멈춤 없음). 내레이션은 영상 끝 END_MARGIN 초 전에 끝낸다(fit_clips: 빠르게 → 줄 빼기).
 - 대본 한 줄 = 내레이터 한 마디 + 말을 시작할 원본 위치(video, at). 내레이터 한 명만, 처음 고른 목소리 고정.
 - 마지막 줄은 언제나 "제품 링크가 궁금하시다면 댓글에 ○○ 남겨주세요"(○○ = comment_word).
-- 배경음악 없음. 자막·제목은 인스타·페이스북·틱톡 버튼을 피한 안전 영역. 왼쪽 위 작은 "광고" 글자.
+- 배경음악은 직접 작곡(music_gen, AI가 분위기 선택), 내레이션 때 덕킹, 끝 페이드아웃(2026-12-02 다시 켬). 자막·제목은 인스타·페이스북·틱톡 버튼을 피한 안전 영역. 왼쪽 위 작은 "광고" 글자.
 - 설명글: 쿠팡 파트너스 고지 맨 위, 인스타·페북·틱톡·유튜브별. 유튜브는 #shorts 제목과 고정 댓글 문구 따로.
 
 설정(.env, 모두 선택): SHORTS_TEMPO(말 빠르기), SHORTS_ORIG_VOLUME(원본 소리), SHORTS_BLUR_TEXT,
-SHORTS_AD_LABEL, SHORTS_AD_NOTE, SHORTS_NARRATOR, SHORTS_HANDLE, SHORTS_MAX_MB(받을 영상 크기, 기본 20MB).
+SHORTS_MUSIC, SHORTS_MUSIC_VOLUME, SHORTS_AD_LABEL, SHORTS_AD_NOTE, SHORTS_NARRATOR, SHORTS_HANDLE, SHORTS_MAX_MB(받을 영상 크기, 기본 20MB).
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from . import db, llm, telegram, voice
+from . import db, llm, music_gen, telegram, voice
 from .config import DATA_DIR, env
 
 CHANNEL = "shopping"
@@ -275,6 +275,8 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
   line1: 흰 글씨. 상황·질문으로 시선 끌기, 9자 이하 (예: "아직도 손으로 긁어요?", "이게 의자야?", "냥이 급수기인데")
   line2: 빨간 글씨. 반전·펀치라인, 9자 이하 (예: "이젠 버튼 하나로 끝!", "책상도 된다고??", "집사의 힐링템")
 - cover: 커버 이미지로 쓸 장면(영상 번호, 시각). 제품이 가장 잘, 크게, 매력적으로 보이고 글자가 박히지 않은 장면.
+- music: 배경음악 분위기. upbeat(밝고 경쾌, 대부분의 생활용품·주방·청소), bouncy(통통 튀고 신나는, 재미있는 아이디어템·아이·반려동물),
+  calm(편안한 로파이, 침구·인테리어·힐링·뷰티). 애매하면 upbeat.
 - shorts_title: 영상 제목(40자 이하, 궁금증. 페이스북 릴스·유튜브 쇼츠 제목에 씀. #shorts 는 프로그램이 붙임).
 - 플랫폼별 설명(posts: platform 이 instagram / facebook / tiktok / youtube 인 항목 4개, 하나씩). 모두 아래 칸을 채운다. 광고 고지·구매 안내·계정 아이디는 프로그램이 붙이니 쓰지 마라.
   hook: 이모지 하나 + 공감 가는 질문 한 줄 (예: "❄️겨울철 자동차 성에, 아직도 손으로 긁으세요?")
@@ -288,6 +290,8 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
 """
 
 PLATFORM_KEYS = ("instagram", "facebook", "tiktok", "youtube")
+# 배경음악 분위기(직접 작곡, music_gen). AI가 제품에 맞게 고른다
+MUSIC_MOODS = {"upbeat": "밝고 경쾌한 팝", "bouncy": "통통 튀는 신나는 팝", "calm": "편안한 로파이"}
 
 SCHEMA = {
     "type": "object",
@@ -310,6 +314,7 @@ SCHEMA = {
             "at": {"type": "number"}},
             "required": ["text", "emphasis", "video", "at"], "additionalProperties": False}},
         "comment_word": {"type": "string"},
+        "music": {"type": "string", "enum": list(MUSIC_MOODS)},
         "shorts_title": {"type": "string"},
         # 플랫폼 4개를 각각 객체로 두면 구조화 출력 문법이 너무 커져 400 오류가 난다 → 같은 모양 하나를 목록으로
         "posts": {"type": "array", "items": {"type": "object", "properties": {
@@ -320,7 +325,7 @@ SCHEMA = {
             "required": ["platform", "hook", "empathy", "solution", "product", "features", "recommend", "hashtags"],
             "additionalProperties": False}},
     },
-    "required": ["hook", "cover", "text_frames", "segments", "lines", "comment_word", "shorts_title", "posts"],
+    "required": ["hook", "cover", "text_frames", "segments", "lines", "comment_word", "music", "shorts_title", "posts"],
     "additionalProperties": False,
 }
 
@@ -458,6 +463,8 @@ def script_text(script: dict) -> str:
         where = "마지막" if ln.get("cta") else (f"영상{ln['video'] + 1} " if many else "") + f"{ln['at']:.0f}초~"
         out.append(f"🎙 {ln['text']}  ({where})")
     out.append("")
+    if music_on():
+        out.append(f"🎵 배경음악: {MUSIC_MOODS.get(script.get('music') or 'upbeat', MUSIC_MOODS['upbeat'])} (직접 작곡)")
     segs = script.get("segments") or []
     vids = script.get("videos") or []
     whole = (len(vids) == 1 and len(segs) == 1 and segs[0]["start"] < 0.1
@@ -858,6 +865,26 @@ def voice_track(clips: list[np.ndarray], starts: list[float], total: float, out:
     return out
 
 
+def music_on() -> bool:
+    """배경음악(직접 작곡). 2026-12-02 사용자 요청으로 기본 켬. SHORTS_MUSIC=off 로 끔."""
+    return (env("SHORTS_MUSIC", "on") or "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def music_volume() -> float:
+    return float(env("SHORTS_MUSIC_VOLUME", "0.4"))
+
+
+def make_music(script: dict, total: float, d: Path) -> Path | None:
+    """영상 길이에 맞춘 배경음악(끝 1.5초 페이드아웃). 같은 쇼츠는 같은 곡(다시 만들어도 그대로)."""
+    if not music_on():
+        return None
+    mood = script.get("music") if script.get("music") in MUSIC_MOODS else "upbeat"
+    seed = int(script.get("music_seed") or 0) or random.randrange(1, 1 << 30)
+    script["music_seed"] = seed
+    return music_gen.generate(mood, d / f"music-{mood}.wav", seconds=total + 0.3, seed=seed,
+                              intro_bars=0, fade_in=0.3)
+
+
 def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]) -> Path:
     """고른 구간들을 순서대로 세로 화면에 맞춰 이어 붙이고 자막·내레이션을 얹는다."""
     d = work_dir(post_id)
@@ -891,12 +918,21 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]
                      f"apad,atrim=0:{length:.3f}[a{k}]")
         cat += f"[v{k}][a{k}]"
     cmd += ["-i", str(vwav)]
+    music = make_music(script, total, d)
+    if music:
+        cmd += ["-i", str(music)]
     ass_path = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     parts += [f"{cat}concat=n={len(segs)}:v=1:a=1[cv][ca]",
               f"[cv]subtitles='{ass_path}',format=yuv420p[v]",
               f"[ca]volume={orig_vol},apad[o]",
-              f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.6[vo]",
-              "[vo][o]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]"]
+              f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.6[vo]"]
+    if music:  # 배경음악: 작게 깔고 내레이션이 나올 때 더 줄인다(사이드체인 덕킹)
+        parts += ["[vo]asplit[vo1][vsc]",
+                  f"[{n_in + 1}:a]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume():.3f}[mu]",
+                  "[mu][vsc]sidechaincompress=threshold=0.05:ratio=2:attack=30:release=350[md]",
+                  "[vo1][o][md]amix=inputs=3:duration=first:normalize=0,alimiter=limit=0.95[a]"]
+    else:
+        parts.append("[vo][o]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
     out = d / f"shorts-{post_id}.mp4"
     cmd += ["-filter_complex", ";".join(parts), "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", str(FPS),

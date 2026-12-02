@@ -342,6 +342,7 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     assert "🛒 🧹 무선 미니 청소기 구매 링크 👇\n(여기에 쿠팡 파트너스 링크 붙여넣기)" in t
     assert t.count("👉 430번 검색!") == 4 and "🧹 무선 미니 청소기\n✓ 한 손으로 슥\n✓ 가벼운 무게" in t
     assert json.loads(db.get(pid)["source"])["notes"] == "한 손으로 쓰는 게 장점"
+    assert "🎵 배경음악: 밝고 경쾌한 팝" in t and json.loads(db.get(pid)["script"])["music_seed"]
     marks = []
     monkeypatch.setattr(shorts, "_buttons", lambda *rows: marks.append(rows) or {})
     # 🔇 원본 소리 빼고 다시 → 완성본에 표시, 다음엔 🔊 버튼
