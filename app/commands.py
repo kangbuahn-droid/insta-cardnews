@@ -225,6 +225,9 @@ def cmd_help(text: str) -> None:
         "",
         "/make 번호 그 번호 대본 다시 받기",
         "/narrator 내레이터 목소리를 다음 영상부터 새로 고르기",
+        "/handle 아이디 설명 맨 끝에 붙일 계정 아이디 정하기",
+        "/linkno 쇼츠번호 링크번호 설명의 '프로필 링크 👉 ○번 검색' 번호 넣기 (예: /linkno 12 430)",
+        "  (영상 보낼 때 설명란 둘째 줄에 430 처럼 숫자만 적어도 돼요)",
         "",
         "🔧 확인",
         "/status 서버 상태",
@@ -244,6 +247,24 @@ def cmd_make(text: str) -> None:
         telegram.send_text(f"#{pid} 대본 쓰는 중… (1~2분)")
     else:
         telegram.send_text("다른 작업 중이에요. 끝나면 다시 보내 주세요.")
+
+
+def cmd_handle(text: str) -> None:
+    h = _arg(text).lstrip("@").strip()
+    if not h:
+        cur = shorts.handle()
+        telegram.send_text(f"설명 맨 끝에 붙는 계정 아이디: {cur or '(없음)'}\n바꾸려면: /handle 아이디  (예: /handle roomandtail_official)")
+        return
+    db.kv_set("shorts_handle", h)
+    telegram.send_text(f"✅ 앞으로 설명 맨 끝에 @{h} 를 붙여요.")
+
+
+def cmd_linkno(text: str) -> None:
+    a = _arg(text).replace("번", " ").split()
+    if len(a) == 2 and a[0].isdigit() and a[1].isdigit() and shorts.set_link_no(int(a[0]), a[1]):
+        return
+    telegram.send_text("쇼츠 번호와 프로필 링크 번호를 같이 보내 주세요. (예: /linkno 12 430)\n"
+                       "→ 12번 쇼츠 설명에 '프로필 링크 클릭 👉 430번 검색!' 을 넣어 다시 보내요.")
 
 
 def cmd_narrator(text: str) -> None:
@@ -448,6 +469,7 @@ def cmd_ytauto(text: str) -> None:
 
 COMMANDS = {
     "/start": cmd_help, "/help": cmd_help, "/make": cmd_make, "/narrator": cmd_narrator,
+    "/handle": cmd_handle, "/linkno": cmd_linkno,
     "/collect": cmd_collect, "/tip": cmd_tip, "/style": cmd_style, "/anim": cmd_anim, "/aianim": cmd_aianim,
     "/status": cmd_status, "/health": cmd_health, "/version": cmd_version, "/report": cmd_report,
     "/igcheck": cmd_igcheck, "/whereami": cmd_whereami,
