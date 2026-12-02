@@ -281,7 +281,10 @@ def _fake_shorts_script(prompt, schema, **k):
                      {"speaker": "할머니", "gender": "female", "age": "elder", "tone": "구수하게"}],
             "lines": [{"speaker": "나레이터", "text": "이거 쓰고 (웃음) 남편이 청소 담당 됐어요", "emphasis": "청소 담당", "clip_start": 1},
                       {"speaker": "할머니", "text": "아이고 또 부스러기네", "emphasis": "없는말", "clip_start": 99}],
-            "shorts_title": "제목", "caption": "설명", "hashtags": ["청소", "#살림"]}
+            "shorts_title": "제목",
+            "posts": {"instagram": {"caption": "인스타 설명", "hashtags": ["청소", "#살림"]},
+                      "facebook": {"caption": "페북 설명", "hashtags": ["#살림"]},
+                      "tiktok": {"caption": "틱톡 한줄", "hashtags": ["#추천"]}}}
 
 
 @pytest.fixture
@@ -313,17 +316,18 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     # 괄호 지문·잘못된 강조·범위 밖 시각을 정리하고, '나레이터'는 내레이터로 맞춘다
     assert script["lines"][0]["text"] == "이거 쓰고 남편이 청소 담당 됐어요" and script["lines"][0]["speaker"] == "내레이터"
     assert script["lines"][1]["emphasis"] == "" and script["lines"][1]["clip_start"] <= 4
-    assert script["hashtags"] == ["#청소", "#살림"]
+    assert script["posts"]["instagram"]["hashtags"] == ["#청소", "#살림"]
     assert "할머니(여·노인)" in texts(sent) and "쇼츠 대본" in texts(sent)
     # ✅ 영상 만들기
     monkeypatch.setattr(shorts.voice, "available", lambda: True)
     monkeypatch.setattr(shorts, "voice_clips", lambda sc: ([np.zeros(shorts.SR, dtype=np.float32)] * len(sc["lines"]), "내레이터: A"))
-    monkeypatch.setenv("SHORTS_MUSIC_VOLUME", "0")
     commands._handle_button({"id": "1", "data": f"smake:{pid}", "message": {"message_id": 9}})
     row = db.get(pid)
     assert row["status"] == "delivered", row["error"]
     assert Path(row["video"]).exists() and shorts.probe(Path(row["video"]))["width"] == 1080
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
+    t = texts(sent)
+    assert "틱톡" in t and "페이스북" in t and t.count("광고 | 이 영상은") == 3
 
 
 def test_video_without_caption_asks_product(sent, monkeypatch):
@@ -346,4 +350,4 @@ def test_shorts_subtitles(tmp_path):
     script = {"top_title": "위\n제목", "lines": [{"speaker": "내레이터", "text": "바로 끝", "emphasis": "끝"},
                                                {"speaker": "아이", "text": "엄마 이거 뭐야", "emphasis": ""}]}
     t = shorts.build_ass(script, [(0, 1), (1, 2)], 2.0, tmp_path / "s.ass").read_text(encoding="utf-8")
-    assert "Top,,0,0,0,,위\\N제목" in t and "\\c&H00F0FF&}끝" in t and "Who,,0,0,0,,아이" in t
+    assert "Top,,0,0,0,,위\\N제목" in t and "Ad,,0,0,0,,광고" in t and "\\c&H00F0FF&}끝" in t and "Who,,0,0,0,,아이" in t

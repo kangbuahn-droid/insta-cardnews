@@ -14,7 +14,10 @@
 설정(.env, 모두 선택):
 SHORTS_TEMPO=1.12        말 빠르기(타입캐스트 audio_tempo)
 SHORTS_ORIG_VOLUME=0.15  원본 영상 소리 크기(0 이면 끔)
-SHORTS_MUSIC_VOLUME=0.10 배경음 크기(0 이면 끔)
+SHORTS_AD_LABEL=광고      화면 왼쪽 위에 내내 작게 보이는 광고 표시(배경 없이 글자만, 비우면 안 넣음)
+SHORTS_AD_NOTE=...       설명란 맨 앞에 붙는 광고·수수료 고지 문구
+배경음악은 넣지 않는다(사용자 요청 2026-12-02). 원본 영상 소리만 작게 깐다.
+자막·제목은 인스타 릴스·페이스북·틱톡 화면의 버튼·글씨(아래쪽 약 25%, 오른쪽 아이콘 줄, 맨 위 메뉴)를 피한 안전 영역에 둔다.
 SHORTS_MAX_MB=20         받을 수 있는 영상 크기(텔레그램 봇 기본 한도 20MB)
 """
 from __future__ import annotations
@@ -30,7 +33,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from . import db, llm, music_gen, telegram, voice
+from . import db, llm, telegram, voice
 from .config import DATA_DIR, env
 
 CHANNEL = "shopping"
@@ -40,6 +43,9 @@ SR = voice.SR
 NARRATOR = "내레이터"
 LEAD, GAP = 0.08, 0.18  # 장면 시작 후 말 시작까지, 말 끝난 뒤 다음 장면까지(초)
 FONT = "Noto Sans CJK KR"
+# 안전 영역: 세 앱 모두 아래쪽 약 480px(설명·버튼), 오른쪽 약 170px(좋아요·댓글 아이콘), 위쪽 약 220px(메뉴)를 가린다.
+SUB_V = 640   # 자막 아랫단이 화면 아래에서 640px 위(= 화면 높이의 2/3 지점 근처)
+TOP_V = 300   # 위쪽 고정 제목 윗단
 
 
 def work_dir(post_id: int) -> Path:
@@ -156,7 +162,11 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
 [그 밖]
 - top_title: 영상 내내 위쪽에 떠 있는 제목. 궁금증을 남기는 짧은 문구(최대 2줄, 줄바꿈은 \\n, 한 줄 12자 이하).
 - cast: 대본에 나오는 모든 speaker 의 성별(male/female)·나이대(child/teen/young/middle/elder)·말투. 내레이터 포함.
-- shorts_title: 쇼츠 제목(40자 이하, 궁금증). caption: 업로드 설명 2~3문장(광고 느낌 없이). hashtags: 5~8개(#포함).
+- shorts_title: 영상 제목(40자 이하, 궁금증. 페이스북 릴스·유튜브 제목에 씀).
+- 플랫폼별 설명(광고 고지는 프로그램이 따로 붙이니 쓰지 마라, 판매 멘트 없이):
+  instagram: 공감 가는 2~3문장 + 댓글 유도 한 줄, 해시태그 5~8개.
+  facebook: 친구에게 얘기하듯 조금 더 이야기체 2~4문장, 해시태그 2~3개.
+  tiktok: 짧고 톡 쏘는 한두 줄(밈 말투 가능), 해시태그 3~5개(#추천 같은 큰 태그 1개 포함 가능).
 """
 
 SCHEMA = {
@@ -176,10 +186,12 @@ SCHEMA = {
             "clip_start": {"type": "number"}},
             "required": ["speaker", "text", "emphasis", "clip_start"], "additionalProperties": False}},
         "shorts_title": {"type": "string"},
-        "caption": {"type": "string"},
-        "hashtags": {"type": "array", "items": {"type": "string"}},
+        "posts": {"type": "object", "properties": {p: {"type": "object", "properties": {
+            "caption": {"type": "string"}, "hashtags": {"type": "array", "items": {"type": "string"}}},
+            "required": ["caption", "hashtags"], "additionalProperties": False} for p in ("instagram", "facebook", "tiktok")},
+            "required": ["instagram", "facebook", "tiktok"], "additionalProperties": False},
     },
-    "required": ["top_title", "cast", "lines", "shorts_title", "caption", "hashtags"],
+    "required": ["top_title", "cast", "lines", "shorts_title", "posts"],
     "additionalProperties": False,
 }
 
@@ -221,9 +233,12 @@ def normalize(script: dict, duration: float) -> dict:
             cast[NARRATOR] = {**c, "speaker": NARRATOR}
     for sp in {ln["speaker"] for ln in lines}:
         cast.setdefault(sp, {"speaker": sp, "gender": "female", "age": "young", "tone": "밝고 자연스럽게"})
-    tags = [t if t.startswith("#") else f"#{t}" for t in script.get("hashtags", []) if t.strip()]
+    posts = {}
+    for name, post in (script.get("posts") or {}).items():
+        tags = [(t if t.startswith("#") else f"#{t}").replace(" ", "") for t in post.get("hashtags", []) if t.strip()]
+        posts[name] = {"caption": post.get("caption", "").strip(), "hashtags": tags[:10]}
     return {**script, "lines": lines, "cast": [cast[s] for s in dict.fromkeys(ln["speaker"] for ln in lines)],
-            "hashtags": [t.replace(" ", "") for t in tags][:10], "duration": duration}
+            "posts": posts, "duration": duration}
 
 
 AGE_KO = {"child": "아이", "teen": "10대", "young": "20~30대", "middle": "40~50대", "elder": "노인"}
@@ -239,8 +254,20 @@ def script_text(script: dict) -> str:
     return "\n".join(out)
 
 
-def caption_text(script: dict) -> str:
-    return f"{script['caption']}\n\n{' '.join(script['hashtags'])}".strip()
+PLATFORMS = {"instagram": "인스타그램 릴스", "facebook": "페이스북 릴스", "tiktok": "틱톡"}
+AD_NOTE = "광고 | 이 영상은 제휴 마케팅 활동의 일환으로, 구매 시 일정액의 수수료를 받을 수 있습니다."
+
+
+def ad_label() -> str:
+    return (env("SHORTS_AD_LABEL", "광고") or "").strip()
+
+
+def caption_text(script: dict, platform: str = "instagram") -> str:
+    """플랫폼별 복사용 설명: 광고 고지(맨 앞) + 설명 + 해시태그."""
+    post = (script.get("posts") or {}).get(platform) or {}
+    note = (env("SHORTS_AD_NOTE", AD_NOTE) or "").strip()
+    body = f"{post.get('caption', '')}\n\n{' '.join(post.get('hashtags', []))}".strip()
+    return f"{note}\n\n{body}".strip() if note else body
 
 
 # ---------- 목소리(타입캐스트) ----------
@@ -363,15 +390,18 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{FONT},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,60,60,470,1
-Style: Talk,{FONT},84,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,60,60,470,1
-Style: Who,{FONT},46,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H00000000,-1,0,0,0,100,100,0,0,3,10,0,2,60,60,660,1
-Style: Top,{FONT},80,&H00111111,&H00111111,&H0000E1FF,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,70,70,230,1
+Style: Sub,{FONT},80,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,90,190,{SUB_V},1
+Style: Talk,{FONT},80,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,90,190,{SUB_V},1
+Style: Who,{FONT},44,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H00000000,-1,0,0,0,100,100,0,0,3,10,0,2,90,190,{SUB_V + 200},1
+Style: Top,{FONT},76,&H00111111,&H00111111,&H0000E1FF,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,90,190,{TOP_V},1
+Style: Ad,{FONT},34,&H40FFFFFF,&H40FFFFFF,&H80000000,&H00000000,0,0,0,0,100,100,0,0,1,1.5,0,7,70,70,{TOP_V - 70},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     ev = []
+    if ad := ad_label():
+        ev.append(f"Dialogue: 0,{_ass_time(0)},{_ass_time(total)},Ad,,0,0,0,,{_esc(ad)}")
     top = _esc(script.get("top_title", "")).replace("\n", "\\N").replace("\\n", "\\N")
     if top:
         ev.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(total)},Top,,0,0,0,,{top}")
@@ -465,23 +495,14 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], src: Path) -> Pa
                     "-c", "copy", str(joined)], check=True)
     vwav = voice_track(clips, durs, total, d / "voice.wav")
     ass = build_ass(script, timings, total, d / "subs.ass")
-    music_vol = float(env("SHORTS_MUSIC_VOLUME", "0.10"))
     orig_vol = float(env("SHORTS_ORIG_VOLUME", "0.15"))
-    music = music_gen.generate("upbeat", d / "music.wav", seconds=total + 2, seed=random.randrange(1 << 30)) if music_vol > 0 else None
     out = d / f"shorts-{post_id}.mp4"
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(joined), "-i", str(vwav)]
-    if music:
-        cmd += ["-i", str(music)]
     ass_path = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     parts = [f"[0:v]subtitles='{ass_path}'[v]",
              f"[0:a]volume={orig_vol}[o]",
              "[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.6[vo]"]
-    mix = "[vo][o]"
-    if music:
-        parts.append(f"[2:a]aresample=48000,volume={music_vol},afade=t=out:st={max(0, total - 1.2):.2f}:d=1.2[m]")
-        mix += "[m]"
-    n = 3 if music else 2
-    parts.append(f"{mix}amix=inputs={n}:duration=first:normalize=0,alimiter=limit=0.95[a]")
+    parts.append("[vo][o]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
     cmd += ["-filter_complex", ";".join(parts), "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", str(FPS),
             "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", "-t", f"{total:.2f}", str(out)]
@@ -551,8 +572,9 @@ def deliver(post_id: int, product: str, script: dict, video: Path, cast_note: st
         telegram.send_video(video, caption, name=f"shorts-{post_id}.mp4")
     else:
         telegram.send_text(caption + f"\n⚠️ 영상이 {size:.0f}MB 라 텔레그램으로 못 보내요. 서버 {video} 에 있어요.")
-    telegram.send_text("📋 쇼츠 제목 (길게 눌러 복사)\n\n" + script["shorts_title"])
-    telegram.send_text("📋 설명·해시태그 (길게 눌러 복사)\n\n" + caption_text(script))
+    telegram.send_text("📋 영상 제목 (길게 눌러 복사)\n\n" + script["shorts_title"])
+    for key, name in PLATFORMS.items():
+        telegram.send_text(f"📋 {name} 설명·해시태그 (길게 눌러 복사)\n\n" + caption_text(script, key))
     telegram.send_text(f"#{post_id} 고치고 싶으면 ✏️ 를 누르고 답장으로 알려 주세요(대본부터 다시 와요).",
                        reply_markup=_buttons([("✏️ 고쳐서 다시", f"sfix:{post_id}"), ("🔄 다른 버전", f"sredo:{post_id}")],
                                              [("🎙 내레이터 목소리 바꾸기", f"snarr:{post_id}")]))
