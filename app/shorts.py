@@ -287,7 +287,7 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
   line2: 빨간 글씨. 반전·펀치라인, 9자 이하 (예: "이젠 버튼 하나로 끝!", "책상도 된다고??", "집사의 힐링템")
 - cover: 커버 이미지로 쓸 장면(영상 번호, 시각). 제품이 가장 잘, 크게, 매력적으로 보이고 글자가 박히지 않은 장면.
 - shorts_title: 영상 제목(40자 이하, 궁금증. 페이스북 릴스·유튜브 쇼츠 제목에 씀. #shorts 는 프로그램이 붙임).
-- 플랫폼별 설명(posts.instagram / facebook / tiktok / youtube). 모두 아래 칸을 채운다. 광고 고지·구매 안내·계정 아이디는 프로그램이 붙이니 쓰지 마라.
+- 플랫폼별 설명(posts: platform 이 instagram / facebook / tiktok / youtube 인 항목 4개, 하나씩). 모두 아래 칸을 채운다. 광고 고지·구매 안내·계정 아이디는 프로그램이 붙이니 쓰지 마라.
   hook: 이모지 하나 + 공감 가는 질문 한 줄 (예: "❄️겨울철 자동차 성에, 아직도 손으로 긁으세요?")
   empathy: 그 불편한 상황을 그려주는 한 문장 (예: "추운 아침 출근하려는데 앞유리가 꽁꽁 얼어 있으면 정말 난감하죠?")
   solution: 짧은 해결 한 줄 (예: "이제 손 시리게 긁지 마세요!")
@@ -322,13 +322,14 @@ SCHEMA = {
             "required": ["text", "emphasis", "video", "at"], "additionalProperties": False}},
         "comment_word": {"type": "string"},
         "shorts_title": {"type": "string"},
-        "posts": {"type": "object", "properties": {p: {"type": "object", "properties": {
+        # 플랫폼 4개를 각각 객체로 두면 구조화 출력 문법이 너무 커져 400 오류가 난다 → 같은 모양 하나를 목록으로
+        "posts": {"type": "array", "items": {"type": "object", "properties": {
+            "platform": {"type": "string", "enum": list(PLATFORM_KEYS)},
             "hook": {"type": "string"}, "empathy": {"type": "string"}, "solution": {"type": "string"},
             "product": {"type": "string"}, "features": {"type": "array", "items": {"type": "string"}},
             "recommend": {"type": "string"}, "hashtags": {"type": "array", "items": {"type": "string"}}},
-            "required": ["hook", "empathy", "solution", "product", "features", "recommend", "hashtags"],
-            "additionalProperties": False} for p in PLATFORM_KEYS},
-            "required": list(PLATFORM_KEYS), "additionalProperties": False},
+            "required": ["platform", "hook", "empathy", "solution", "product", "features", "recommend", "hashtags"],
+            "additionalProperties": False}},
     },
     "required": ["hook", "cover", "text_frames", "segments", "lines", "comment_word", "shorts_title", "posts"],
     "additionalProperties": False,
@@ -436,7 +437,12 @@ def normalize(script: dict, videos: list[dict]) -> dict:
     lines.append({"speaker": NARRATOR, "text": CTA.format(word=word), "emphasis": word, "video": -1, "at": 0.0,
                   "out_at": kept, "cta": True})
     posts = {}
-    for name, post in (script.get("posts") or {}).items():
+    raw = script.get("posts") or {}
+    if isinstance(raw, list):
+        raw = {p.get("platform", ""): p for p in raw if isinstance(p, dict)}
+    for name, post in raw.items():
+        if name not in PLATFORM_KEYS:
+            continue
         tags = [(t if t.startswith("#") else f"#{t}").replace(" ", "") for t in post.get("hashtags", []) if t.strip()]
         posts[name] = {**{k: str(post.get(k, "")).strip() for k in ("hook", "empathy", "solution", "product", "recommend")},
                        "features": [f.strip().lstrip("✓✔-• ").strip() for f in post.get("features", []) if f.strip()][:4],

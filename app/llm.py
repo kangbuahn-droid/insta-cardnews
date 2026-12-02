@@ -36,19 +36,38 @@ def ask_json(prompt: str, schema: dict, *, system: str | None = None, effort: st
                         {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                      "data": base64.b64encode(data).decode()}}]
         content.append({"type": "text", "text": prompt})
-    response = client().beta.messages.create(
-        model=MODEL,
-        max_tokens=max_tokens,
-        messages=[{"role": "user", "content": content}],
-        output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
-        # 안전 분류기가 거절하면 서버가 다른 모델로 자동 재시도
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        **kwargs,
-    )
+    def call(fmt: dict | None, msg_content):
+        out = {"effort": effort, **({"format": fmt} if fmt else {})}
+        return client().beta.messages.create(
+            model=MODEL,
+            max_tokens=max_tokens,
+            messages=[{"role": "user", "content": msg_content}],
+            output_config=out,
+            # 안전 분류기가 거절하면 서버가 다른 모델로 자동 재시도
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            **kwargs,
+        )
+
+    try:
+        response = call({"type": "json_schema", "schema": schema}, content)
+        strict = True
+    except anthropic.BadRequestError as e:
+        if "grammar" not in str(e).lower():
+            raise
+        # 스키마가 너무 커서 구조화 출력이 거절되면, 스키마를 글로 주고 JSON 만 답하게 다시 묻는다
+        tail = ("\n\n아래 JSON 스키마에 맞는 JSON 객체 하나만 답하라. 다른 글·코드블록 없이.\n"
+                + json.dumps(schema, ensure_ascii=False))
+        content = content + tail if isinstance(content, str) else content[:-1] + [
+            {"type": "text", "text": content[-1]["text"] + tail}]
+        response = call(None, content)
+        strict = False
     if response.stop_reason in ("refusal", "max_tokens"):
         raise Stopped(response.stop_reason)
-    return json.loads("".join(b.text for b in response.content if b.type == "text"))
+    text = "".join(b.text for b in response.content if b.type == "text")
+    if not strict:
+        text = text[text.find("{"): text.rfind("}") + 1]
+    return json.loads(text)
 
 
 def research(prompt: str, *, system: str | None = None, max_searches: int = 6,

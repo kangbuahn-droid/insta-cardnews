@@ -284,10 +284,10 @@ def _fake_shorts_script(prompt, schema, **k):
                       {"text": "부스러기도 한 번에", "emphasis": "없는말", "video": 2 if two else 1, "at": 1},
                       {"text": "링크 궁금하면 댓글에 먼지 남겨주세요", "emphasis": "", "video": 1, "at": 3}],
             "comment_word": "먼지", "shorts_title": "제목",
-            "posts": {p: {"hook": "❄️아직도 손으로 치우세요?", "empathy": "부스러기 보면 한숨 나오죠?", "solution": "이제 한 번에 끝!",
+            "posts": [{"platform": p, "hook": "❄️아직도 손으로 치우세요?", "empathy": "부스러기 보면 한숨 나오죠?", "solution": "이제 한 번에 끝!",
                           "product": "🧹 무선 미니 청소기", "features": ["✓ 한 손으로 슥", "가벼운 무게"],
                           "recommend": "아이 키우는 집이라면 꼭🙌", "hashtags": tags}
-                      for p, tags in (("instagram", ["청소", "#살림"]), ("facebook", ["#살림"]), ("tiktok", ["#추천"]), ("youtube", ["#청소기", "#Shorts"]))}}
+                      for p, tags in (("instagram", ["청소", "#살림"]), ("facebook", ["#살림"]), ("tiktok", ["#추천"]), ("youtube", ["#청소기", "#Shorts"]))]}
 
 
 @pytest.fixture
@@ -470,3 +470,23 @@ def test_narration_fits_video_end():
     assert need <= 6.0 - shorts.END_MARGIN
     starts, timings, total = shorts.plan_timeline({**s, "kept": 6.0}, c)
     assert total == 6.0 and starts[-1] + len(c[-1]) / shorts.SR <= 6.0 - shorts.END_MARGIN + 0.01 and timings[-1][1] <= 6.0
+
+
+def test_ask_json_falls_back_when_grammar_too_large(monkeypatch):
+    """구조화 출력 문법이 너무 크다는 400 이 오면 스키마를 글로 주고 다시 묻는다."""
+    import anthropic
+    import httpx
+    from types import SimpleNamespace
+    from app import llm
+    calls = []
+
+    def create(**kw):
+        calls.append(kw)
+        if "format" in kw["output_config"]:
+            req = httpx.Request("POST", "https://x")
+            raise anthropic.BadRequestError("The compiled grammar is too large", response=httpx.Response(400, request=req), body=None)
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text='답: {"a": 1}')])
+    fake = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    monkeypatch.setattr(llm, "client", lambda: fake)
+    assert llm.ask_json("질문", {"type": "object"}) == {"a": 1}
+    assert len(calls) == 2 and "JSON 스키마" in calls[1]["messages"][0]["content"]
