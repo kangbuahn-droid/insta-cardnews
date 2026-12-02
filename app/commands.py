@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import db, images as imagegen, ingest, instagram, maintenance, performance, posting, shorts, telegram, voice, youtube
+from . import db, images as imagegen, ingest, instagram, maintenance, performance, posting, shorts, telegram, voice, xhs, youtube
 from .common import CHANNELS, background
 from .config import DATA_DIR
 from .pipeline import (ai_animation, animation_for, more_candidates, offer_candidates, pick_candidate, prepare, produce, revise,
@@ -223,6 +223,8 @@ def cmd_help(text: str) -> None:
         "2. 대본이 먼저 와요 → ✅ 영상 만들기 / ✏️ 고치기 / 🔄 다른 버전",
         "3. 완성 영상 + 복사용 제목·설명·해시태그가 와요.",
         "",
+        "🇨🇳 샤오홍슈 검색어: 영상 없이 상품 제목만 붙여넣으면 중국어 검색어를 알려줘요. (/cn 상품제목 도 돼요)",
+        "",
         "/make 번호 그 번호 대본 다시 받기",
         "/narrator 내레이터 목소리를 다음 영상부터 새로 고르기",
         "/handle 아이디 설명 맨 끝에 붙일 계정 아이디 정하기",
@@ -235,6 +237,16 @@ def cmd_help(text: str) -> None:
         "/version 적용된 버전",
     ]
     telegram.send_text("\n".join(lines))
+
+
+def cmd_cn(text: str) -> None:
+    body = text.partition(" ")[2].strip() if " " in text.split("\n")[0] else text.partition("\n")[2].strip()
+    if not body:
+        telegram.send_text("상품 제목을 같이 보내 주세요. (예: /cn 무선 미니 청소기 핸디형 차량용)\n"
+                           "→ 샤오홍슈에서 찾을 중국어 검색어를 알려드려요. 글만 붙여넣어도 돼요.")
+        return
+    telegram.send_text("🔎 샤오홍슈 중국어 검색어 찾는 중… (10초쯤)")
+    xhs.reply_in_background(body)
 
 
 def cmd_make(text: str) -> None:
@@ -469,7 +481,7 @@ def cmd_ytauto(text: str) -> None:
 
 COMMANDS = {
     "/start": cmd_help, "/help": cmd_help, "/make": cmd_make, "/narrator": cmd_narrator,
-    "/handle": cmd_handle, "/linkno": cmd_linkno,
+    "/handle": cmd_handle, "/linkno": cmd_linkno, "/cn": cmd_cn,
     "/collect": cmd_collect, "/tip": cmd_tip, "/style": cmd_style, "/anim": cmd_anim, "/aianim": cmd_aianim,
     "/status": cmd_status, "/health": cmd_health, "/version": cmd_version, "/report": cmd_report,
     "/igcheck": cmd_igcheck, "/whereami": cmd_whereami,
@@ -537,6 +549,9 @@ def _handle_message(msg: dict) -> None:
     if pending and text:  # 영상만 먼저 왔으면 이 글이 물품명
         infos = json.loads(pending)
         return _accept_video(infos if isinstance(infos, list) else [infos], text)
+    if text:  # 글만 보내면: 샤오홍슈에서 찾을 중국어 검색어
+        telegram.send_text("🔎 샤오홍슈 중국어 검색어 찾는 중… (10초쯤)")
+        return xhs.reply_in_background(text)
     telegram.send_text("쇼핑쇼츠를 만들려면 영상을 보내면서 설명란에 물품명을 적어 주세요. (/help)")
 
 

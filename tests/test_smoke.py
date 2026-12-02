@@ -70,12 +70,13 @@ def test_voicepin_is_not_swallowed_by_voice(sent, monkeypatch):
     assert not called and "고정 배역" in texts(sent)
 
 
-def test_unknown_short_and_secret_messages(sent):
+def test_unknown_short_and_secret_messages(sent, monkeypatch):
+    monkeypatch.setattr(commands.xhs, "reply_in_background", lambda text: None)
     commands._handle_message({"text": "/없는명령"})
     commands._handle_message({"text": "안녕"})
     commands._handle_message({"text": "ANTHROPIC_API_KEY=sk-ant-abcdefghijklmnop"})
     t = texts(sent)
-    assert "모르는 명령" in t and "영상을 보내면서" in t and "토큰·키" in t
+    assert "모르는 명령" in t and "샤오홍슈" in t and "토큰·키" in t
 
 
 def test_parse_text():
@@ -496,3 +497,25 @@ def test_ask_json_falls_back_when_grammar_too_large(monkeypatch):
     monkeypatch.setattr(llm, "client", lambda: fake)
     assert llm.ask_json("질문", {"type": "object"}) == {"a": 1}
     assert len(calls) == 2 and "JSON 스키마" in calls[1]["messages"][0]["content"]
+
+
+def test_plain_text_gives_xiaohongshu_search_terms(sent, monkeypatch):
+    """영상 없이 상품 제목만 보내면 샤오홍슈 중국어 검색어를 답한다."""
+    from app import xhs
+    asked = []
+
+    def fake(prompt, schema, **kw):
+        asked.append(prompt)
+        return {"items": [{"product_ko": "무선 미니 청소기", "main": {"zh": "无线小吸尘器", "ko": "무선 작은 청소기"},
+                           "alternatives": [{"zh": "桌面吸尘器", "ko": "책상 청소기"}], "tip": "车载 를 붙여 보세요"}]}
+    monkeypatch.setattr(xhs.llm, "ask_json", fake)
+    monkeypatch.setattr(xhs, "reply_in_background", xhs.reply)  # 시험에선 바로 실행
+    db.kv_set("shorts_pending", "")
+    commands._handle_message({"text": "[국내배송] 홈플 무선 미니 청소기 핸디형 1+1"})
+    t = texts(sent)
+    assert "⭐ 无线小吸尘器  (무선 작은 청소기)" in t and "· 桌面吸尘器" in t and "💡" in t
+    assert "1+1" in asked[0]
+    commands._handle_message({"text": "/cn"})
+    assert "상품 제목을 같이 보내 주세요" in texts(sent)
+    commands._handle_message({"text": "/cn 차량용 컵홀더"})
+    assert "차량용 컵홀더" in asked[-1]
