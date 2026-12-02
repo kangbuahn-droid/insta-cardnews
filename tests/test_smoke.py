@@ -421,13 +421,19 @@ def test_text_cuts_and_timeline():
     assert s["lines"][-1]["cta"] and "댓글에 링크" in s["lines"][-1]["text"]
 
 
-def test_small_subtitles_are_blurred_not_cut(tmp_path, small_video):
+def test_small_subtitles_are_blurred_not_cut(tmp_path, small_video, monkeypatch):
     import numpy as np
 
     from app import shorts
     vids = [{"duration": 4.0, "step": 1.0}]
     frames = [{"video": 1, "t": 1.5, "x": 0.1, "y": 0.8, "w": 0.8, "h": 0.1},
               {"video": 1, "t": 2.5, "x": 0.2, "y": 0.75, "w": 0.6, "h": 0.12}]
+    # 기본: 작은 자막은 흐리지도 자르지도 않고 그대로
+    s = shorts.normalize({"text_frames": frames, "segments": [],
+                          "lines": [{"text": "x", "emphasis": "", "video": 1, "at": 0}]}, vids)
+    assert s["segments"] == [{"video": 0, "start": 0.0, "end": 4.0}] and not s["text_cuts"] and not s["text_blurs"]
+    assert "흐리게" not in shorts.script_text({**s, "top_title": "", "videos": vids})
+    monkeypatch.setenv("SHORTS_BLUR_TEXT", "1")
     s = shorts.normalize({"text_frames": frames, "segments": [],
                           "lines": [{"text": "x", "emphasis": "", "video": 1, "at": 0}]}, vids)
     assert s["segments"] == [{"video": 0, "start": 0.0, "end": 4.0}] and not s["text_cuts"]
