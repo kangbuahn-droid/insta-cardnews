@@ -323,7 +323,7 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     assert script["lines"][2]["emphasis"] == "" and script["lines"][2]["at"] == 1
     # 영상 1개(35초 이하)는 원본 그대로, 글자 구간(2~3초)만 빠진다. 마지막 멘트는 프로그램이 붙인 고정 문구
     assert [(s["start"], s["end"]) for s in script["segments"]] == [(0.0, 1.85), (3.15, 4.0)]
-    assert len(script["lines"]) == 4 and script["lines"][-1]["text"] == "제품 링크가 궁금하시다면 댓글에 먼지 남겨주세요"
+    assert len(script["lines"]) == 4 and script["lines"][-1]["text"] == "궁금하면 고정 댓글이랑 프로필 링크 확인해 보세요!"
     assert script["posts"]["instagram"]["hashtags"] == ["#청소", "#살림"]
     assert "1.9~3.1초" in texts(sent) or "1.8~3.1초" in texts(sent) and "쇼츠 대본" in texts(sent)
     # ✅ 영상 만들기
@@ -336,7 +336,7 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     assert made["width"] == 1080 and 2.3 < made["duration"] < 2.6  # 1.85 + 0.85 - 화면 전환 0.25(끝 장면 멈춤 없음)
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
     t = texts(sent)
-    assert "틱톡" in t and "페이스북" in t and t.count("쿠팡 파트너스 활동의 일환으로") == 5 and t.count("댓글에 '먼지' 남겨주세요!") == 3
+    assert "틱톡" in t and "페이스북" in t and t.count("쿠팡 파트너스 활동의 일환으로") == 5 and t.count("고정 댓글의 링크를 확인해 주세요!") == 4 and "댓글에 '" not in t
     assert "sendDocument" in [m for m, _ in sent] and "커버 이미지" in t and "첫 화면 문구: 아직도 손으로 치워요?" in t
     assert "유튜브 쇼츠 제목 (길게 눌러 복사)\n\n제목 #shorts" in t and "#Shorts" not in t
     assert "고정 댓글의 링크를 확인해 주세요!" in t and "채널 프로필 링크 👉 430번 검색!" in t and "#shorts #청소기" in t
@@ -431,7 +431,7 @@ def test_cut_ranges_and_timeline():
     s = shorts.normalize({"text_frames": [], "segments": [{"video": 1, "start": 10, "end": 70}],
                           "lines": [{"text": "x", "emphasis": "", "video": 1, "at": 12}]}, [{"duration": 80.0, "step": 2.0}])
     assert s["segments"] == [{"video": 0, "start": 10.0, "end": 48.0}] and s["lines"][0]["out_at"] == 2.0
-    assert s["lines"][-1]["cta"] and "댓글에 링크" in s["lines"][-1]["text"]
+    assert s["lines"][-1]["cta"] and "고정 댓글" in s["lines"][-1]["text"]
 
 
 def test_small_subtitles_are_blurred_not_cut(tmp_path, small_video, monkeypatch):
