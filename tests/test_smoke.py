@@ -318,11 +318,12 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     pid = max(r["id"] for r in db.by_status("script_review", shorts.CHANNEL))
     script = json.loads(db.get(pid)["script"])
     # 괄호 지문·잘못된 강조·범위 밖 시각을 정리하고, 글자 박힌 2.5초 장면 앞뒤를 잘라낸다
-    assert script["lines"][0]["text"] == "이거 쓰고 남편이 청소 담당 됐어요" and script["lines"][0]["speaker"] == "내레이터"
-    assert script["lines"][1]["emphasis"] == "" and script["lines"][1]["at"] == 1
+    assert script["lines"][0] == {**script["lines"][0], "text": "아직도 손으로 치워요? 이젠 한 번에 끝!", "hook": True}  # 후킹 문구를 먼저 읽는다
+    assert script["lines"][1]["text"] == "이거 쓰고 남편이 청소 담당 됐어요" and script["lines"][1]["speaker"] == "내레이터"
+    assert script["lines"][2]["emphasis"] == "" and script["lines"][2]["at"] == 1
     # 영상 1개(35초 이하)는 원본 그대로, 글자 구간(2~3초)만 빠진다. 마지막 멘트는 프로그램이 붙인 고정 문구
     assert [(s["start"], s["end"]) for s in script["segments"]] == [(0.0, 1.85), (3.15, 4.0)]
-    assert len(script["lines"]) == 3 and script["lines"][-1]["text"] == "제품 링크가 궁금하시다면 댓글에 먼지 남겨주세요"
+    assert len(script["lines"]) == 4 and script["lines"][-1]["text"] == "제품 링크가 궁금하시다면 댓글에 먼지 남겨주세요"
     assert script["posts"]["instagram"]["hashtags"] == ["#청소", "#살림"]
     assert "1.9~3.1초" in texts(sent) or "1.8~3.1초" in texts(sent) and "쇼츠 대본" in texts(sent)
     # ✅ 영상 만들기
@@ -369,7 +370,7 @@ def test_album_of_videos_is_edited_together(sent, monkeypatch, small_video):
     script = json.loads(db.get(pid)["script"])
     assert len(json.loads(db.get(pid)["source"])["videos"]) == 3
     assert [(s["video"], s["start"], s["end"]) for s in script["segments"]] == [(0, 0.0, 1.85), (1, 1.0, 4.0)]
-    assert script["lines"][1]["out_at"] == 1.6 and "영상2 1.0~4.0초" in texts(sent)
+    assert script["lines"][2]["out_at"] == 1.6 and "영상2 1.0~4.0초" in texts(sent)
     monkeypatch.setattr(shorts.voice, "available", lambda: True)
     monkeypatch.setattr(shorts, "voice_clips", lambda sc: ([np.zeros(shorts.SR // 2, dtype=np.float32)] * len(sc["lines"]), ""))
     shorts.produce(pid)
@@ -582,3 +583,23 @@ def test_product_photo_gives_search_terms(sent, monkeypatch):
     commands._handle_message({"photo": [{"file_id": "p2"}], "media_group_id": "g9"})
     commands.flush_albums(force=True)
     assert len(seen["images"]) == 2
+
+
+def test_hook_is_read_then_disappears(tmp_path):
+    from app import shorts
+    import numpy as np
+    assert shorts._say("🧽아직도 손으로 닦아요??") == "아직도 손으로 닦아요?"
+    script = {"hook": {"line1": "아직도 닦아요?", "line2": "이거면 끝"},
+              "lines": [{"speaker": shorts.NARRATOR, "text": "아직도 닦아요? 이거면 끝", "emphasis": "", "hook": True},
+                        {"speaker": shorts.NARRATOR, "text": "둘째 줄", "emphasis": ""},
+                        {"speaker": shorts.NARRATOR, "text": "셋째 줄", "emphasis": ""},
+                        {"speaker": shorts.NARRATOR, "text": "끝 멘트", "emphasis": "", "cta": True}], "kept": 10.0}
+    ass = shorts.build_ass(script, [(0.05, 2.0), (2.2, 4.0), (4.2, 6), (7, 9)], 10.0, tmp_path / "s.ass").read_text()
+    assert "0:00:02.15,Hook1" in ass and "0:00:02.15,Hook2" in ass  # 읽고 나면 사라진다
+    assert "Sub,,0,0,0,,{\\fscx88\\fscy88\\t(0,90,\\fscx100\\fscy100)}아직도" not in ass  # 아래 자막은 안 띄움
+    assert "Style: Sub" in ass and ",3,13,0,2" not in ass  # 자막 배경 상자 없음
+    clips = [np.zeros(shorts.SR * 4, dtype=np.float32)] * 4
+    if not __import__("shutil").which("ffmpeg"):
+        return
+    out, _, _ = shorts.fit_clips(script, clips)
+    assert out["lines"][0].get("hook") and out["lines"][-1].get("cta")
