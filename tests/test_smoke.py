@@ -332,7 +332,7 @@ def test_shopping_shorts_flow(sent, monkeypatch, small_video):
     row = db.get(pid)
     assert row["status"] == "delivered", row["error"]
     made = shorts.probe(Path(row["video"]))
-    assert made["width"] == 1080 and 2.5 < made["duration"] < 2.9  # 남긴 영상 길이 그대로(끝 장면 멈춤 없음)
+    assert made["width"] == 1080 and 2.3 < made["duration"] < 2.6  # 1.85 + 0.85 - 화면 전환 0.25(끝 장면 멈춤 없음)
     assert "sendVideo" in [m for m, _ in sent] and "#청소 #살림" in texts(sent)
     t = texts(sent)
     assert "틱톡" in t and "페이스북" in t and t.count("쿠팡 파트너스 활동의 일환으로") == 5 and t.count("댓글에 '먼지' 남겨주세요!") == 3
@@ -369,13 +369,13 @@ def test_album_of_videos_is_edited_together(sent, monkeypatch, small_video):
     script = json.loads(db.get(pid)["script"])
     assert len(json.loads(db.get(pid)["source"])["videos"]) == 3
     assert [(s["video"], s["start"], s["end"]) for s in script["segments"]] == [(0, 0.0, 1.85), (1, 1.0, 4.0)]
-    assert script["lines"][1]["out_at"] == 1.85 and "영상2 1.0~4.0초" in texts(sent)
+    assert script["lines"][1]["out_at"] == 1.6 and "영상2 1.0~4.0초" in texts(sent)
     monkeypatch.setattr(shorts.voice, "available", lambda: True)
     monkeypatch.setattr(shorts, "voice_clips", lambda sc: ([np.zeros(shorts.SR // 2, dtype=np.float32)] * len(sc["lines"]), ""))
     shorts.produce(pid)
     row = db.get(pid)
     assert row["status"] == "delivered", row["error"]
-    assert 4.8 < shorts.probe(Path(row["video"]))["duration"] < 5.6  # 1.85초 + 3초
+    assert 4.4 < shorts.probe(Path(row["video"]))["duration"] < 5.2  # 1.85초 + 3초 - 전환 0.25초
 
 
 def test_handle_and_linkno(sent, monkeypatch):
@@ -412,7 +412,10 @@ def test_cut_ranges_and_timeline():
     assert abs(shorts.kept_length(10.0, cuts) - 6.55) < 1e-6
     assert shorts.subtract(0, 10, cuts) == [(0, 2.85), (5.15, 8.85)]
     segs = [{"video": 0, "start": 0, "end": 3}, {"video": 1, "start": 2, "end": 6}]
-    assert shorts.to_out(1, 3.0, segs) == 4.0 and shorts.to_out(1, 0.5, segs) == 3.0 and shorts.to_out(0, 5, segs) is None
+    assert shorts.to_out(1, 3.0, segs) == 3.75 and shorts.to_out(1, 0.5, segs) == 2.75 and shorts.to_out(0, 5, segs) is None
+    assert shorts.seg_total(segs) == 6.75 and shorts.seg_total(segs[:1]) == 3
+    assert shorts._merge_touching([{"video": 0, "start": 0, "end": 2}, {"video": 0, "start": 2.02, "end": 4}]) == [{"video": 0, "start": 0, "end": 4}]
+    assert len(shorts._join_segments([3, 4, 2])) == 4 and "offset=6.500" in shorts._join_segments([3, 4, 2])[2]
     import numpy as np
     script = {"lines": [{"text": "a", "out_at": 0}, {"text": "b", "out_at": 1}, {"text": "c", "out_at": 4}, {"text": "d", "cta": True}],
               "kept": 12.0}
