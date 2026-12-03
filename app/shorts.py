@@ -15,7 +15,8 @@
 - 원본 속 작은 자막은 그대로 둔다(흐림은 SHORTS_BLUR_TEXT=1 일 때만). 화면 30% 넘게 덮는 큰 글자 구간만 뺀다.
 - 완성 길이 = 영상 길이(끝 장면 멈춤 없음). 내레이션은 영상 끝 END_MARGIN 초 전에 끝낸다(fit_clips: 빠르게 → 줄 빼기).
 - 대본 한 줄 = 내레이터 한 마디 + 말을 시작할 원본 위치(video, at). 내레이터 한 명만, 처음 고른 목소리 고정.
-- 마지막 줄은 언제나 "제품 링크가 궁금하시다면 댓글에 ○○ 남겨주세요"(○○ = comment_word).
+- 마지막 줄은 언제나 "궁금하면 고정 댓글이랑 프로필 링크 확인해 보세요!"(2026-12-03, 네 플랫폼에 같은 영상을 올리므로).
+  설명글 구매 안내도 고정 댓글·프로필 링크로, 고정 댓글 문구는 모든 플랫폼 공용.
 - 배경음악은 직접 작곡(music_gen, AI가 분위기 선택), 내레이션 때 덕킹, 끝 페이드아웃(2026-12-02 다시 켬). 자막·제목은 인스타·페이스북·틱톡 버튼을 피한 안전 영역. 왼쪽 위 작은 "광고" 글자.
 - 설명글: 쿠팡 파트너스 고지 맨 위, 인스타·페북·틱톡·유튜브별. 유튜브는 #shorts 제목과 고정 댓글 문구 따로.
 
@@ -49,7 +50,8 @@ MAX_SPEEDUP = 1.25  # 말이 길 때 이만큼까지 빠르게 읽힌다
 CHARS_PER_SEC = 7  # 말 빠르기 어림(1.12배속 한국어, 띄어쓰기 뺀 글자 수)
 MIN_SEC, MAX_SEC = 25, 35  # 완성 영상 목표 길이
 MAX_VIDEOS = 3
-CTA = "제품 링크가 궁금하시다면 댓글에 {word} 남겨주세요"
+CTA = "궁금하면 고정 댓글이랑 프로필 링크 확인해 보세요!"  # 마지막 멘트(사용자 지정)
+CTA_EMPH = "고정 댓글"
 FONT = "Noto Sans CJK KR"
 # 안전 영역: 세 앱 모두 아래쪽 약 480px(설명·버튼), 오른쪽 약 170px(좋아요·댓글 아이콘), 위쪽 약 220px(메뉴)를 가린다.
 SUB_V = 640   # 자막 아랫단이 화면 아래에서 640px 위(= 화면 높이의 2/3 지점 근처)
@@ -279,8 +281,7 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
    (남의 말을 흉내 낼 땐 "~라고 하죠" 처럼 내레이터 말로 녹인다)
 3. 해결: 영상 속 물건이 그 불편을 어떻게 없애는지 + 왜 좋은지 한두 가지. 영상에 실제로 보이는 동작·기능만 말하되 리액션·비유로 재미있게.
 4. 마무리: 피식 웃게 하는 펀치라인. "지금 구매하세요" 같은 판매 멘트 금지.
-   그 뒤 맨 마지막 줄은 프로그램이 "제품 링크가 궁금하시다면 댓글에 ○○ 남겨주세요" 를 자동으로 붙인다. lines 에는 이 멘트를 쓰지 마라.
-- comment_word: ○○ 에 들어갈 말. 이 제품과 관련된 쉬운 단어 하나(2~4글자 한글, 예: 청소기 → "먼지", 텀블러 → "보온").
+   그 뒤 맨 마지막 줄은 프로그램이 "궁금하면 고정 댓글이랑 프로필 링크 확인해 보세요!" 를 자동으로 붙인다. lines 에는 이 멘트나 댓글·링크 안내를 쓰지 마라.
 
 [길이와 타이밍]
 - 내레이션은 영상이 끝나기 약 1초 전에 끝나야 한다(영상보다 길면 절대 안 된다). 말 빠르기는 초당 약 7글자(띄어쓰기 제외).
@@ -345,7 +346,6 @@ SCHEMA = {
             "video": {"type": "integer"},
             "at": {"type": "number"}},
             "required": ["text", "emphasis", "video", "at"], "additionalProperties": False}},
-        "comment_word": {"type": "string"},
         "music": {"type": "string", "enum": list(MUSIC_MOODS)},
         "shorts_title": {"type": "string"},
         # 플랫폼 4개를 각각 객체로 두면 구조화 출력 문법이 너무 커져 400 오류가 난다 → 같은 모양 하나를 목록으로
@@ -357,7 +357,7 @@ SCHEMA = {
             "required": ["platform", "hook", "empathy", "solution", "product", "features", "recommend", "hashtags"],
             "additionalProperties": False}},
     },
-    "required": ["hook", "cover", "text_frames", "segments", "lines", "comment_word", "music", "shorts_title", "posts"],
+    "required": ["hook", "cover", "text_frames", "segments", "lines", "music", "shorts_title", "posts"],
     "additionalProperties": False,
 }
 
@@ -459,7 +459,7 @@ def normalize(script: dict, videos: list[dict]) -> dict:
     lines = []
     for ln in script["lines"]:
         text = _clean(ln["text"])
-        if not text or "댓글에" in text and "남겨" in text:  # 마지막 댓글 멘트는 아래에서 직접 붙인다
+        if not text or "댓글" in text and ("남겨" in text or "확인" in text):  # 마지막 안내 멘트는 아래에서 직접 붙인다
             continue
         emph = ln.get("emphasis", "").strip()
         k = min(max(int(ln.get("video", 1)) - 1, 0), len(videos) - 1)
@@ -474,8 +474,7 @@ def normalize(script: dict, videos: list[dict]) -> dict:
         lines = [ln for ln in lines if _say(ln["text"]) != said] or lines  # AI가 같은 말을 또 쓴 줄은 뺀다
         lines.insert(0, {"speaker": NARRATOR, "text": said, "emphasis": "", "video": lines[0]["video"],
                          "at": 0.0, "out_at": 0.0, "hook": True})
-    word = _clean(script.get("comment_word", "")).replace(" ", "")[:8] or "링크"
-    lines.append({"speaker": NARRATOR, "text": CTA.format(word=word), "emphasis": word, "video": -1, "at": 0.0,
+    lines.append({"speaker": NARRATOR, "text": CTA, "emphasis": CTA_EMPH, "video": -1, "at": 0.0,
                   "out_at": kept, "cta": True})
     posts = {}
     raw = script.get("posts") or {}
@@ -488,7 +487,7 @@ def normalize(script: dict, videos: list[dict]) -> dict:
         posts[name] = {**{k: str(post.get(k, "")).strip() for k in ("hook", "empathy", "solution", "product", "recommend")},
                        "features": [f.strip().lstrip("✓✔-• ").strip() for f in post.get("features", []) if f.strip()][:4],
                        "hashtags": tags[:10]}
-    return {**script, "lines": lines, "cast": [{"speaker": NARRATOR}], "posts": posts, "comment_word": word,
+    return {**script, "lines": lines, "cast": [{"speaker": NARRATOR}], "posts": posts,
             "videos": [{"duration": v["duration"], "step": v.get("step", 1.0)} for v in videos],
             "segments": segs, "text_cuts": {str(k): c for k, c in cuts.items()}, "cut_notes": notes,
             "text_blurs": blurs,
@@ -581,8 +580,9 @@ def youtube_title(script: dict) -> str:
 
 
 def pinned_comment(script: dict, product: str = "") -> str:
-    """유튜브 고정 댓글용 문구. 쿠팡 링크 자리는 사용자가 붙여 넣는다."""
-    name = ((script.get("posts") or {}).get("youtube") or {}).get("product") or product or "제품"
+    """고정 댓글용 문구(인스타·페북·틱톡·유튜브 공용). 쿠팡 링크 자리는 사용자가 붙여 넣는다."""
+    posts = script.get("posts") or {}
+    name = (posts.get("instagram") or posts.get("youtube") or {}).get("product") or product or "제품"
     return "\n\n".join(b for b in [
         ad_note(),
         f"🛒 {name} 구매 링크 👇\n(여기에 쿠팡 파트너스 링크 붙여넣기)",
@@ -591,11 +591,10 @@ def pinned_comment(script: dict, product: str = "") -> str:
 
 def caption_text(script: dict, platform: str = "instagram") -> str:
     """플랫폼별 복사용 설명(사용자가 준 예시 형식):
-    광고 고지 → 후킹 → 공감 → 해결 → 제품명 → ✓ 특징 → 추천 → 구매 안내(댓글 단어·링크 번호) → 계정 → 해시태그."""
+    광고 고지 → 후킹 → 공감 → 해결 → 제품명 → ✓ 특징 → 추천 → 구매 안내(고정 댓글·프로필 링크 번호) → 계정 → 해시태그."""
     posts = script.get("posts") or {}
     post = posts.get(platform) or posts.get("instagram") or {}  # 예전 대본엔 youtube 칸이 없다
     note = ad_note()
-    word = script.get("comment_word") or "링크"
     no = script.get("link_no") or ""
     blocks = [note, post.get("hook", ""), post.get("empathy", ""), post.get("solution", ""),
               "\n".join([post.get("product", "")] + [f"✓ {f}" for f in post.get("features", [])]).strip(),
@@ -608,10 +607,10 @@ def caption_text(script: dict, platform: str = "instagram") -> str:
                f"📌 또는 채널 프로필 링크 👉 {no}번 검색!" if no else "📌 또는 채널 프로필 링크 👉 (번호)번 검색!",
                "🔔 구독하시면 생활 꿀템 소식을 먼저 받아보실 수 있어요!"]
         tags = ["#shorts"] + [t for t in tags if t.lower() != "#shorts"]
-    else:
-        buy = ["🛒 구매 정보가 궁금하다면?", f"📌 팔로우 후, 댓글에 '{word}' 남겨주세요!",
+    else:  # 영상 마지막 멘트와 같게: 고정 댓글 + 프로필 링크
+        buy = ["🛒 구매 정보가 궁금하다면?", "📌 고정 댓글의 링크를 확인해 주세요!",
                f"📌 또는 프로필 링크 클릭 👉 {no}번 검색!" if no else "📌 또는 프로필 링크 클릭 👉 (번호)번 검색!",
-               "📩 팔로우하셔야 누락없이 메세지 도착해요!"]
+               "💛 팔로우하시면 생활 꿀템 소식을 먼저 받아보실 수 있어요!"]
     if h := handle():
         buy.append(h)
     blocks += ["\n".join(buy), " ".join(tags)]
@@ -1105,12 +1104,12 @@ def set_link_no(post_id: int, no: str) -> bool:
 
 
 def send_captions(script: dict, product: str = "") -> None:
-    """플랫폼별 설명글. 유튜브는 제목(#shorts)·설명·고정 댓글을 따로 보낸다."""
+    """플랫폼별 설명글 + 유튜브 제목(#shorts) + 모든 플랫폼 공용 고정 댓글."""
     for key, name in PLATFORMS.items():
         if key == "youtube":
             telegram.send_text("📋 유튜브 쇼츠 제목 (길게 눌러 복사)\n\n" + youtube_title(script))
         telegram.send_text(f"📋 {name} 설명·해시태그 (길게 눌러 복사)\n\n" + caption_text(script, key))
-    telegram.send_text("📌 유튜브 고정 댓글 (올린 뒤 댓글로 달고 '고정' 하세요. 쿠팡 링크만 바꿔 넣으면 돼요)\n\n"
+    telegram.send_text("📌 고정 댓글 (인스타·페북·틱톡·유튜브 모두: 올린 뒤 댓글로 달고 '고정' 하세요. 쿠팡 링크만 바꿔 넣으면 돼요)\n\n"
                        + pinned_comment(script, product))
 
 
