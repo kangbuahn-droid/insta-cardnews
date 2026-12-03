@@ -8,7 +8,9 @@
    자막(ASS) + 내레이션 + 원본 소리(작게) → 완성본·커버·복사용 제목·설명을 텔레그램으로
 
 사용자와 정한 규칙(2026-12-02):
-- 완성 25~35초. 영상 1개이고 35초 이하면 자르거나 순서를 바꾸지 않고 그대로. 여러 개거나 길면 AI가 구간(segments)을 골라 이어 붙인다.
+- 완성 25~35초. 컷 편집은 자유(2026-12-03): AI가 구간(segments)을 골라 자르고 순서를 바꿔도 되고, 흐름은 자연스럽게.
+  구간 사이는 XFADE 초 부드러운 화면·소리 전환(xfade/acrossfade).
+- 자막 뒤 반투명 검은 배경 상자. 첫 화면 후킹 문구 크게. 대본은 광고보다 재미있는 콘텐츠 + 상품 필요성.
 - 원본 속 작은 자막은 그대로 둔다(흐림은 SHORTS_BLUR_TEXT=1 일 때만). 화면 30% 넘게 덮는 큰 글자 구간만 뺀다.
 - 완성 길이 = 영상 길이(끝 장면 멈춤 없음). 내레이션은 영상 끝 END_MARGIN 초 전에 끝낸다(fit_clips: 빠르게 → 줄 빼기).
 - 대본 한 줄 = 내레이터 한 마디 + 말을 시작할 원본 위치(video, at). 내레이터 한 명만, 처음 고른 목소리 고정.
@@ -40,6 +42,7 @@ W, H, FPS = 1080, 1920, 30
 SR = voice.SR
 NARRATOR = "내레이터"
 GAP = 0.15        # 줄과 줄 사이 최소 쉬는 시간(초)
+XFADE = 0.25     # 구간과 구간 사이 부드러운 화면 전환(초). 앞뒤 구간이 이만큼 겹친다
 END_MARGIN = 0.8  # 내레이션이 영상 끝보다 이만큼 먼저 끝나게(초). 영상 끝 장면을 멈춰 늘리지 않는다(사용자 요청)
 MAX_SPEEDUP = 1.25  # 말이 길 때 이만큼까지 빠르게 읽힌다
 CHARS_PER_SEC = 7  # 말 빠르기 어림(1.12배속 한국어, 띄어쓰기 뺀 글자 수)
@@ -215,6 +218,22 @@ def subtract(a: float, b: float, cuts: list) -> list[tuple[float, float]]:
     return [(round(x, 2), round(y, 2)) for x, y in pieces if y - x >= 0.4]
 
 
+def _merge_touching(segs: list[dict]) -> list[dict]:
+    """같은 영상에서 바로 이어지는 구간은 하나로(쓸데없는 화면 전환 방지)."""
+    out: list[dict] = []
+    for sg in segs:
+        if out and out[-1]["video"] == sg["video"] and abs(out[-1]["end"] - sg["start"]) < 0.05:
+            out[-1] = {**out[-1], "end": sg["end"]}
+        else:
+            out.append(dict(sg))
+    return out
+
+
+def seg_total(segs: list[dict]) -> float:
+    """구간들을 화면 전환(XFADE 초씩 겹침)으로 이었을 때 완성 길이."""
+    return sum(s["end"] - s["start"] for s in segs) - XFADE * max(0, len(segs) - 1)
+
+
 def kept_length(duration: float, cuts: list) -> float:
     return duration - sum(b - a for a, b in cuts)
 
@@ -228,30 +247,34 @@ def to_out(video: int, t: float, segments: list[dict]) -> float | None:
                 return off + t - sg["start"]
             if after is None and sg["start"] >= t:
                 after = off
-        off += sg["end"] - sg["start"]
+        off += sg["end"] - sg["start"] - XFADE  # 다음 구간은 화면 전환만큼 겹쳐 시작
     return after
 
 
 # ---------- 대본 ----------
 
-SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘 나오는 '쇼핑쇼츠' 작가다.
-광고처럼 들리면 실패다. 친구가 "야 이거 봐봐" 하고 보여주는 느낌, 재미·공감·호기심으로 끝까지 보게 만든다.
+SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘 나오는 '쇼핑쇼츠' 작가 겸 편집자다.
+광고처럼 들리면 실패다. 보는 사람이 '재미있는 콘텐츠'로 즐기다가 자연스럽게 "어 이거 필요하다" 싶어지게 만든다.
+재미만 있고 왜 필요한지가 없으면 안 되고, 설명만 있고 재미가 없어도 안 된다. 둘 다 꽉 채운다.
 완성 영상은 25~35초. 원본 영상 위에 내레이터 한 명의 내레이션과 자막만 얹는다. 다른 인물 목소리는 없다.
 
-[영상 편집: segments]
+[영상 편집: segments] 컷 편집은 자유롭게 한다(사용자 요청).
 - 완성 영상에 쓸 원본 구간 목록(완성 영상에 나오는 순서대로). video 는 영상 번호(1부터), start·end 는 그 영상의 초.
-- 영상이 1개이고 글자 박힌 장면을 빼고도 35초 이하면: segments 는 그 영상 전체 하나 [{video:1, start:0, end:끝}].
-- 영상이 여러 개이거나 35초보다 길면: 영상마다 제품이 잘 보이고 이야기 흐름에 맞는 구간을 골라 이어서 총 25~35초.
-  보통 영상 순서대로 쓰되 이야기에 더 맞으면 바꿔도 된다. 한 구간은 2초 이상, 한 영상 안에서는 시간 순서 유지.
-- 글자 박힌 장면은 프로그램이 알아서 빼니, 구간을 고를 때 너무 신경 쓰지 않아도 된다.
+- 영상이 1개여도 지루하거나 같은 장면이 반복되는 부분은 빼고, 재미있고 제품이 잘 보이는 장면 위주로 골라 이어 붙인다.
+  순서도 이야기(후킹 → 불편 → 해결 → 펀치라인)에 맞으면 바꿔도 된다. 단, 흐름이 자연스러워야 한다:
+  · 한 구간은 2초 이상(너무 잘게 자르지 않기), 동작이 중간에 뚝 끊기지 않게 동작 단위로 자른다.
+  · 다음 구간은 앞 구간과 이어지는 느낌(같은 동작의 다음 단계, 전→후, 문제→해결)으로 놓는다.
+  · 구간 사이는 프로그램이 짧은 화면 전환(0.25초)으로 부드럽게 잇는다.
+- 총 길이 25~35초. 원본이 그보다 짧으면 쓸 만한 장면을 거의 다 쓴다.
+- 글자(자막)가 박힌 장면은 가능하면 고르지 않는다.
 
-[구성: 6~10줄]
-1. 후킹(첫 줄, 영상 0초에 바로, 2초 안): 스크롤을 멈추게 하는 한마디. 공감 질문·반전·의외의 상황·짧은 감탄.
+[구성: 6~10줄] 재미 요소를 곳곳에: 과장된 상황극, 찰진 비유, 의외의 반전, 셀프 디스, 리액션("아니 이게 된다고?"), 말장난.
+1. 후킹(첫 줄, 영상 0초에 바로, 2초 안): 스크롤을 멈추게 하는 한마디. 웃긴 상황·반전·의외의 질문.
    (예: "이거 쓰고 남편이 청소 담당 됐어요", "아직도 이렇게 해요?") '대박', '꿀템', '필수템', '역대급' 같은 닳은 말로 시작하지 않는다.
-2. 불편 상황: 이 물건이 없을 때 겪는 짜증나는 순간을 내레이터가 위트있게 그려준다. 누구나 "아 나도" 할 장면.
+2. 불편 상황(필요성): 이 물건이 없을 때 겪는 짜증나는 순간을 구체적으로, 과장해서 웃기게 그려준다. 누구나 "아 나도" 할 장면.
    (남의 말을 흉내 낼 땐 "~라고 하죠" 처럼 내레이터 말로 녹인다)
-3. 해결: 영상 속 물건이 그 불편을 어떻게 없애는지. 영상에 실제로 보이는 동작·기능만 말한다.
-4. 마무리: 피식 웃게 하는 한마디. "지금 구매하세요" 같은 판매 멘트 금지.
+3. 해결: 영상 속 물건이 그 불편을 어떻게 없애는지 + 왜 좋은지 한두 가지. 영상에 실제로 보이는 동작·기능만 말하되 리액션·비유로 재미있게.
+4. 마무리: 피식 웃게 하는 펀치라인. "지금 구매하세요" 같은 판매 멘트 금지.
    그 뒤 맨 마지막 줄은 프로그램이 "제품 링크가 궁금하시다면 댓글에 ○○ 남겨주세요" 를 자동으로 붙인다. lines 에는 이 멘트를 쓰지 마라.
 - comment_word: ○○ 에 들어갈 말. 이 제품과 관련된 쉬운 단어 하나(2~4글자 한글, 예: 청소기 → "먼지", 텀블러 → "보온").
 
@@ -270,14 +293,14 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
 [글자 박힌 장면]
 - text_frames: 장면 사진 중 화면에 자막·설명 글씨·광고 문구·워터마크 같은 '덧입힌 글자'가 보이는 사진들(영상 번호, 시각)과
   그 글자들을 모두 감싸는 상자 x, y, w, h(사진 크기 대비 비율 0~1, 왼쪽 위가 0,0). 상자는 글자에 딱 맞게.
-  프로그램이 이 상자 부분을 흐리게 가린다(글자가 화면 대부분이면 그 장면을 뺀다).
+  글자가 화면 대부분이면 프로그램이 그 장면을 뺀다.
   제품 자체에 인쇄된 로고·상표·버튼 글씨는 덧입힌 글자가 아니다. 없으면 빈 목록.
   이 장면에는 at 을 두지 않는다.
 
 [그 밖]
 - hook: 영상 내내 위쪽에 크게 떠 있는 두 줄 후킹 문구(첫 화면·커버 이미지에도 씀). 보는 사람이 누르고 싶게, 짧고 궁금하게.
-  line1: 흰 글씨. 상황·질문으로 시선 끌기, 9자 이하 (예: "아직도 손으로 긁어요?", "이게 의자야?", "냥이 급수기인데")
-  line2: 빨간 글씨. 반전·펀치라인, 9자 이하 (예: "이젠 버튼 하나로 끝!", "책상도 된다고??", "집사의 힐링템")
+  line1: 흰 글씨. 상황·질문으로 시선 끌기, 8자 안팎 (예: "아직도 손으로 긁어요?", "이게 의자야?", "냥이 급수기인데")
+  line2: 빨간 글씨. 반전·펀치라인, 8자 안팎 (예: "이젠 버튼 하나로 끝!", "책상도 된다고??", "집사의 힐링템")
 - cover: 커버 이미지로 쓸 장면(영상 번호, 시각). 제품이 가장 잘, 크게, 매력적으로 보이고 글자가 박히지 않은 장면.
 - music: 배경음악 분위기. upbeat(밝고 경쾌, 대부분의 생활용품·주방·청소), bouncy(통통 튀고 신나는, 재미있는 아이디어템·아이·반려동물),
   calm(편안한 로파이, 침구·인테리어·힐링·뷰티). 애매하면 upbeat.
@@ -390,36 +413,37 @@ def plan_segments(script: dict, videos: list[dict]) -> tuple[list[dict], dict, l
             c = []
             notes.append(f"영상{k + 1}은 대부분에 글자가 있어서 글자 구간을 자르지 않았어요")
         cuts[k] = c
-    if len(videos) == 1 and kept_length(videos[0]["duration"], cuts[0]) <= MAX_SEC:
-        raw = [{"video": 0, "start": 0.0, "end": videos[0]["duration"]}]  # 원본 그대로
-    else:
-        raw = []
-        for sg in script.get("segments", []):
-            k = int(sg.get("video", 1)) - 1
-            if 0 <= k < len(videos):
-                a = max(0.0, float(sg["start"]))
-                b = min(videos[k]["duration"], float(sg["end"]))
-                if b - a >= 0.4:
-                    raw.append({"video": k, "start": a, "end": b})
-        if not raw:  # AI가 구간을 못 골랐으면 영상 순서대로 앞부분부터
-            raw = [{"video": k, "start": 0.0, "end": v["duration"]} for k, v in enumerate(videos)]
+    # 컷 편집은 AI가 자유롭게(2026-12-03 사용자 요청). 너무 짧게 골랐거나 못 골랐으면 영상 순서대로 전부
+    whole = [{"video": k, "start": 0.0, "end": v["duration"]} for k, v in enumerate(videos)]
+    avail = sum(kept_length(v["duration"], cuts[k]) for k, v in enumerate(videos))
+    raw = []
+    for sg in script.get("segments", []):
+        k = int(sg.get("video", 1)) - 1
+        if 0 <= k < len(videos):
+            a = max(0.0, float(sg["start"]))
+            b = min(videos[k]["duration"], float(sg["end"]))
+            if b - a >= 0.8:
+                raw.append({"video": k, "start": a, "end": b})
+    if sum(r["end"] - r["start"] for r in raw) < min(MIN_SEC * 0.5, avail * 0.3):  # AI가 너무 적게 고르면 전부
+        raw = whole
     segs, total = [], 0.0
     for sg in raw:
         for a, b in subtract(sg["start"], sg["end"], cuts[sg["video"]]):
             if total >= MAX_SEC + 3:
                 break
             b = min(b, a + (MAX_SEC + 3 - total))  # 너무 길면 뒤를 자른다(+3초 여유: 마지막 멘트)
-            if b - a >= 0.4:
+            if b - a >= 0.8:
                 segs.append({"video": sg["video"], "start": round(a, 2), "end": round(b, 2)})
                 total += b - a
     if not segs:
         raise RuntimeError("쓸 수 있는 영상 구간이 없어요")
+    segs = _merge_touching(segs)
     return segs, {k: c for k, c in cuts.items() if c}, notes, {str(k): b for k, b in blurs.items() if b}
 
 
 def normalize(script: dict, videos: list[dict]) -> dict:
     segs, cuts, notes, blurs = plan_segments(script, videos)
-    kept = sum(s["end"] - s["start"] for s in segs)
+    kept = seg_total(segs)
     lines = []
     for ln in script["lines"]:
         text = _clean(ln["text"])
@@ -695,12 +719,12 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{FONT},80,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,90,190,{SUB_V},1
-Style: Talk,{FONT},80,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,90,190,{SUB_V},1
+Style: Sub,{FONT},78,&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,-1,0,0,0,100,100,0,0,3,13,0,2,90,190,{SUB_V},1
+Style: Talk,{FONT},78,&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,-1,0,0,0,100,100,0,0,3,13,0,2,90,190,{SUB_V},1
 Style: Who,{FONT},44,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H00000000,-1,0,0,0,100,100,0,0,3,10,0,2,90,190,{SUB_V + 200},1
 Style: Top,{FONT},76,&H00111111,&H00111111,&H0000E1FF,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,90,190,{TOP_V},1
-Style: Hook1,{FONT},118,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,-3,0,1,11,6,8,45,45,{TOP_V - 10},1
-Style: Hook2,{FONT},128,&H002B23F0,&H002B23F0,&H00FFFFFF,&HA0000000,-1,0,0,0,100,100,-3,0,1,10,8,8,45,45,{TOP_V + 145},1
+Style: Hook1,{FONT},142,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,-3,0,1,12,6,8,40,40,{TOP_V - 30},1
+Style: Hook2,{FONT},156,&H002B23F0,&H002B23F0,&H00FFFFFF,&HA0000000,-1,0,0,0,100,100,-3,0,1,11,8,8,40,40,{TOP_V + 150},1
 Style: Ad,{FONT},34,&H40FFFFFF,&H40FFFFFF,&H80000000,&H00000000,0,0,0,0,100,100,0,0,1,1.5,0,7,70,70,{TOP_V - 70},1
 
 [Events]
@@ -746,9 +770,9 @@ def hook_events(script: dict, start: float, end: float) -> list[str]:
     hook = script.get("hook") or {}
     ev = []
     if hook.get("line1"):
-        ev.append(f"Dialogue: 4,{_ass_time(start)},{_ass_time(end)},Hook1,,0,0,0,,{_fit(hook['line1'], 118)}")
+        ev.append(f"Dialogue: 4,{_ass_time(start)},{_ass_time(end)},Hook1,,0,0,0,,{_fit(hook['line1'], 142, 1000)}")
     if hook.get("line2"):
-        ev.append(f"Dialogue: 4,{_ass_time(start)},{_ass_time(end)},Hook2,,0,0,0,,{_fit(hook['line2'], 128)}")
+        ev.append(f"Dialogue: 4,{_ass_time(start)},{_ass_time(end)},Hook2,,0,0,0,,{_fit(hook['line2'], 156, 1000)}")
     return ev
 
 
@@ -889,6 +913,20 @@ def make_music(script: dict, total: float, d: Path) -> Path | None:
                               intro_bars=0, fade_in=0.3)
 
 
+def _join_segments(lengths: list[float]) -> list[str]:
+    """[v0][a0], [v1][a1] … 을 이어 [cv][ca] 로. 구간 사이는 XFADE 초 동안 화면·소리가 부드럽게 겹쳐 넘어간다."""
+    if len(lengths) == 1:
+        return ["[v0]null[cv]", "[a0]anull[ca]"]
+    parts, v, a, off = [], "v0", "a0", 0.0
+    for k in range(1, len(lengths)):
+        off += lengths[k - 1] - XFADE
+        nv, na = ("cv", "ca") if k == len(lengths) - 1 else (f"x{k}", f"y{k}")
+        parts.append(f"[{v}][v{k}]xfade=transition=fade:duration={XFADE}:offset={off:.3f}[{nv}]")
+        parts.append(f"[{a}][a{k}]acrossfade=d={XFADE}:c1=tri:c2=tri[{na}]")
+        v, a = nv, na
+    return parts
+
+
 def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]) -> Path:
     """고른 구간들을 순서대로 세로 화면에 맞춰 이어 붙이고 자막·내레이션을 얹는다."""
     d = work_dir(post_id)
@@ -898,7 +936,7 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]
     vwav = voice_track(clips, starts, total, d / "voice.wav")
     ass = build_ass(script, timings, total, d / "subs.ass")
     orig_vol = 0.0 if script.get("mute") else float(env("SHORTS_ORIG_VOLUME", "0.15"))  # 🔇 버튼이면 원본 소리 끔
-    cmd, parts, cat, n_in = ["ffmpeg", "-y", "-loglevel", "error"], [], "", 0
+    cmd, parts, n_in = ["ffmpeg", "-y", "-loglevel", "error"], [], 0
     for k, sg in enumerate(segs):
         info, length = infos[sg["video"]], sg["end"] - sg["start"]
         cmd += ["-ss", f"{sg['start']:.3f}", "-t", f"{length:.3f}", "-i", str(srcs[sg["video"]])]
@@ -917,16 +955,16 @@ def render(post_id: int, script: dict, clips: list[np.ndarray], srcs: list[Path]
             chain, last = _blur_filter(regs, info, k)
             parts.append(f"{src}[bin{k}];{chain}")
             src = f"[{last}]null"
-        parts.append(f"{src},{_layout(info, k)},trim=0:{length:.3f},setpts=PTS-STARTPTS[v{k}]")
+        parts.append(f"{src},{_layout(info, k)},trim=0:{length:.3f},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[v{k}]")
         parts.append(f"[{ai}]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
                      f"apad,atrim=0:{length:.3f}[a{k}]")
-        cat += f"[v{k}][a{k}]"
     cmd += ["-i", str(vwav)]
     music = make_music(script, total, d)
     if music:
         cmd += ["-i", str(music)]
     ass_path = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-    parts += [f"{cat}concat=n={len(segs)}:v=1:a=1[cv][ca]",
+    parts += _join_segments([sg["end"] - sg["start"] for sg in segs])
+    parts += [
               f"[cv]subtitles='{ass_path}',format=yuv420p[v]",
               f"[ca]volume={orig_vol},apad[o]",
               f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.6[vo]"]
