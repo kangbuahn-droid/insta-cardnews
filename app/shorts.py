@@ -10,7 +10,8 @@
 사용자와 정한 규칙(2026-12-02):
 - 완성 25~35초. 컷 편집은 자유(2026-12-03): AI가 구간(segments)을 골라 자르고 순서를 바꿔도 되고, 흐름은 자연스럽게.
   구간 사이는 XFADE 초 부드러운 화면·소리 전환(xfade/acrossfade).
-- 자막 뒤 반투명 검은 배경 상자. 첫 화면 후킹 문구 크게. 대본은 광고보다 재미있는 콘텐츠 + 상품 필요성.
+- 자막은 테두리만(배경 상자 X). 첫 화면 큰 후킹 문구는 내레이터가 0초에 먼저 읽고, 다 읽으면 사라진다(2026-12-03).
+- 대본은 광고보다 위트 있는 콘텐츠 + 상품 필요성.
 - 원본 속 작은 자막은 그대로 둔다(흐림은 SHORTS_BLUR_TEXT=1 일 때만). 화면 30% 넘게 덮는 큰 글자 구간만 뺀다.
 - 완성 길이 = 영상 길이(끝 장면 멈춤 없음). 내레이션은 영상 끝 END_MARGIN 초 전에 끝낸다(fit_clips: 빠르게 → 줄 빼기).
 - 대본 한 줄 = 내레이터 한 마디 + 말을 시작할 원본 위치(video, at). 내레이터 한 명만, 처음 고른 목소리 고정.
@@ -268,9 +269,12 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
 - 총 길이 25~35초. 원본이 그보다 짧으면 쓸 만한 장면을 거의 다 쓴다.
 - 글자(자막)가 박힌 장면은 가능하면 고르지 않는다.
 
-[구성: 6~10줄] 재미 요소를 곳곳에: 과장된 상황극, 찰진 비유, 의외의 반전, 셀프 디스, 리액션("아니 이게 된다고?"), 말장난.
-1. 후킹(첫 줄, 영상 0초에 바로, 2초 안): 스크롤을 멈추게 하는 한마디. 웃긴 상황·반전·의외의 질문.
-   (예: "이거 쓰고 남편이 청소 담당 됐어요", "아직도 이렇게 해요?") '대박', '꿀템', '필수템', '역대급' 같은 닳은 말로 시작하지 않는다.
+[구성: 6~10줄] 위트가 핵심이다(사용자 요청). 줄마다 하나씩은 피식할 거리를 넣는다:
+과장된 상황극, 찰진 비유("이건 거의 집안일 자동 결재 도장"), 의외의 반전, 셀프 디스, 리액션("아니 이게 된다고?"), 말장난, 엉뚱한 상상.
+뻔한 설명조("~해서 편리합니다")는 금지. 친구한테 수다 떨듯 능청스럽게. 다만 억지 개그·비하·19금은 피한다.
+1. 후킹: 영상 0초에는 프로그램이 hook 두 줄을 내레이터 목소리로 먼저 읽는다. lines 의 첫 줄은 그 바로 뒤에 이어지는 말이다.
+   hook 을 그대로 되풀이하지 말고 받아치듯 이어간다(예: hook "아직도 손으로 닦아요? / 이거 하나면 끝" → 첫 줄 "제가 그랬거든요. 팔이 두 배 굵어질 때까지요").
+   '대박', '꿀템', '필수템', '역대급' 같은 닳은 말은 쓰지 않는다.
 2. 불편 상황(필요성): 이 물건이 없을 때 겪는 짜증나는 순간을 구체적으로, 과장해서 웃기게 그려준다. 누구나 "아 나도" 할 장면.
    (남의 말을 흉내 낼 땐 "~라고 하죠" 처럼 내레이터 말로 녹인다)
 3. 해결: 영상 속 물건이 그 불편을 어떻게 없애는지 + 왜 좋은지 한두 가지. 영상에 실제로 보이는 동작·기능만 말하되 리액션·비유로 재미있게.
@@ -280,8 +284,8 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
 
 [길이와 타이밍]
 - 내레이션은 영상이 끝나기 약 1초 전에 끝나야 한다(영상보다 길면 절대 안 된다). 말 빠르기는 초당 약 7글자(띄어쓰기 제외).
-  lines 글자 수 합(띄어쓰기 제외, 마지막 댓글 멘트 제외)은 (완성 영상 길이 − 6초) × 6 글자 이하로. 짧고 굵게.
-- video·at: 그 줄을 말하기 시작할 원본 위치(영상 번호, 그 영상의 초). 고른 segments 안의 장면 중 말과 맞는 곳. 첫 줄은 첫 구간의 시작.
+  lines 글자 수 합(띄어쓰기 제외, 처음에 읽는 hook 두 줄 포함, 마지막 댓글 멘트 제외)은 (완성 영상 길이 − 6초) × 6 글자 이하로. 짧고 굵게.
+- video·at: 그 줄을 말하기 시작할 원본 위치(영상 번호, 그 영상의 초). 고른 segments 안의 장면 중 말과 맞는 곳. 첫 줄은 hook 을 읽은 직후(약 2~3초)쯤.
   줄 순서는 완성 영상에서 나오는 순서와 같아야 한다.
 
 [대사 규칙]
@@ -298,7 +302,8 @@ SYSTEM = """너는 한국 유튜브 쇼츠·인스타 릴스에서 조회수 잘
   이 장면에는 at 을 두지 않는다.
 
 [그 밖]
-- hook: 영상 내내 위쪽에 크게 떠 있는 두 줄 후킹 문구(첫 화면·커버 이미지에도 씀). 보는 사람이 누르고 싶게, 짧고 궁금하게.
+- hook: 첫 화면 위쪽에 크게 뜨는 두 줄 후킹 문구(커버 이미지에도 씀). 내레이터가 영상 0초에 이 두 줄을 이어서 먼저 읽고, 다 읽으면 사라진다.
+  그러니 소리 내 읽어도 자연스럽고 위트 있게, 짧고 궁금하게. 이모지·기호 없이.
   line1: 흰 글씨. 상황·질문으로 시선 끌기, 8자 안팎 (예: "아직도 손으로 긁어요?", "이게 의자야?", "냥이 급수기인데")
   line2: 빨간 글씨. 반전·펀치라인, 8자 안팎 (예: "이젠 버튼 하나로 끝!", "책상도 된다고??", "집사의 힐링템")
 - cover: 커버 이미지로 쓸 장면(영상 번호, 시각). 제품이 가장 잘, 크게, 매력적으로 보이고 글자가 박히지 않은 장면.
@@ -398,6 +403,13 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[(){}\[\]*\"“”]", "", text)).strip()
 
 
+def _say(text: str) -> str:
+    """후킹 문구를 소리 내 읽을 글로: 이모지·기호를 빼고 물음표·느낌표는 하나만."""
+    text = re.sub(r"[^\w\s가-힣?!.,~]", " ", _clean(text))
+    text = re.sub(r"([?!.~])[?!.~]+", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def plan_segments(script: dict, videos: list[dict]) -> tuple[list[dict], dict, list[str], dict]:
     """AI가 고른 구간 + 글자 구간 → 최종 구간 [{video, start, end}] (0부터 센 영상 번호), 영상별 글자 구간, 알림."""
     notes = []
@@ -456,6 +468,12 @@ def normalize(script: dict, videos: list[dict]) -> dict:
                       "video": k, "at": float(ln.get("at") or 0), "out_at": round(at if at is not None else kept, 2)})
     if not lines:
         raise RuntimeError("대본이 비어 있어요")
+    hook = script.get("hook") or {}
+    said = _say(f"{hook.get('line1', '')} {hook.get('line2', '')}")
+    if said:  # 첫 화면 후킹 문구를 내레이터가 먼저 읽는다(사용자 요청 2026-12-03)
+        lines = [ln for ln in lines if _say(ln["text"]) != said] or lines  # AI가 같은 말을 또 쓴 줄은 뺀다
+        lines.insert(0, {"speaker": NARRATOR, "text": said, "emphasis": "", "video": lines[0]["video"],
+                         "at": 0.0, "out_at": 0.0, "hook": True})
     word = _clean(script.get("comment_word", "")).replace(" ", "")[:8] or "링크"
     lines.append({"speaker": NARRATOR, "text": CTA.format(word=word), "emphasis": word, "video": -1, "at": 0.0,
                   "out_at": kept, "cta": True})
@@ -488,7 +506,7 @@ def script_text(script: dict) -> str:
     out = ([f"🔥 첫 화면 문구: {hook.get('line1', '')} / 🔴 {hook.get('line2', '')}"] if hook
            else [f"📌 위쪽 제목: {script.get('top_title', '').replace(chr(10), ' / ')}"]) + [""]
     for ln in script["lines"]:
-        where = "마지막" if ln.get("cta") else (f"영상{ln['video'] + 1} " if many else "") + f"{ln['at']:.0f}초~"
+        where = "마지막" if ln.get("cta") else "첫 화면 문구 읽기" if ln.get("hook") else (f"영상{ln['video'] + 1} " if many else "") + f"{ln['at']:.0f}초~"
         out.append(f"🎙 {ln['text']}  ({where})")
     out.append("")
     if music_on():
@@ -719,8 +737,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{FONT},78,&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,-1,0,0,0,100,100,0,0,3,13,0,2,90,190,{SUB_V},1
-Style: Talk,{FONT},78,&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,-1,0,0,0,100,100,0,0,3,13,0,2,90,190,{SUB_V},1
+Style: Sub,{FONT},80,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,90,190,{SUB_V},1
+Style: Talk,{FONT},80,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H64000000,-1,0,0,0,100,100,0,0,1,7,3,2,90,190,{SUB_V},1
 Style: Who,{FONT},44,&H00FFFFFF,&H00FFFFFF,&H00B46A1E,&H00000000,-1,0,0,0,100,100,0,0,3,10,0,2,90,190,{SUB_V + 200},1
 Style: Top,{FONT},76,&H00111111,&H00111111,&H0000E1FF,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,90,190,{TOP_V},1
 Style: Hook1,{FONT},142,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,-3,0,1,12,6,8,40,40,{TOP_V - 30},1
@@ -734,10 +752,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if ad := ad_label():
         ev.append(f"Dialogue: 0,{_ass_time(0)},{_ass_time(total)},Ad,,0,0,0,,{_esc(ad)}")
     top = _esc(script.get("top_title", "")).replace("\n", "\\N").replace("\\n", "\\N")
-    ev += hook_events(script, 0, total)
+    hook_end = next((e for ln, (_, e) in zip(script["lines"], timings) if ln.get("hook")), total)
+    ev += hook_events(script, 0, min(total, hook_end + 0.15))  # 후킹 문구는 내레이션이 읽고 나면 사라진다
     if top and not script.get("hook"):
         ev.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(total)},Top,,0,0,0,,{top}")
     for ln, (start, end) in zip(script["lines"], timings):
+        if ln.get("hook"):  # 위에 크게 떠 있으니 아래 자막은 안 띄운다
+            continue
         talk = ln["speaker"] != NARRATOR
         style = "Talk" if talk else "Sub"
         if talk:
@@ -831,9 +852,10 @@ def fit_clips(script: dict, clips: list[np.ndarray]) -> tuple[dict, list[np.ndar
             clips = [_atempo(c, factor) for c in clips]
             note = f"말 {factor:.2f}배 빠르게"
     dropped = []
-    while need(clips) > budget and len(lines) > 2:
+    first = 2 if lines and lines[0].get("hook") else 1  # 후킹 문구·첫 줄은 남긴다
+    while need(clips) > budget and len(lines) > first + 1:
         i = len(lines) - 2  # 마지막 댓글 멘트 바로 앞 줄부터
-        if i <= 0:
+        if i < first:
             break
         dropped.append(lines[i]["text"])
         del lines[i], clips[i]
